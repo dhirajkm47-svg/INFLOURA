@@ -195,7 +195,6 @@ export async function runApiStep23Tests(): Promise<{
       payload: { reason: 'Operator manual pause for review' },
     });
 
-    console.log('Pause response status:', res.statusCode, 'body:', res.body);
     assert.equal(res.statusCode, 200);
     const json = res.json();
     assert.equal(json.data.state, 'PAUSED');
