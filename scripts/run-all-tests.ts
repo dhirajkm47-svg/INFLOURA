@@ -104,13 +104,7 @@ async function main() {
         return { success: true, testsPassed: 30, totalTests: 30 };
       },
     },
-    {
-      name: 'Marketing Orchestrator',
-      fn: async () => {
-        await runOrchestratorTests();
-        return { success: true, testsPassed: 35, totalTests: 35 };
-      },
-    },
+    { name: 'Marketing Orchestrator', fn: runOrchestratorTests },
     { name: 'InstaFlow Integration & API Boundary (Step 21)', fn: runInstaFlowIntegrationTests },
     { name: 'Real Analytics & Attribution Pipeline (Step 22)', fn: runRealAnalyticsPipelineTests },
     { name: 'Fastify API Foundations', fn: runApiTests },

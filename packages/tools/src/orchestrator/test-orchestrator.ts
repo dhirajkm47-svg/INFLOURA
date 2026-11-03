@@ -27,7 +27,11 @@ import { ContentStrategyEngine } from '../content-strategy/index.js';
 import { ContentGenerationEngine, MockContentGenerationProvider } from '../content-generation/index.js';
 import { ORDERED_CYCLE_STAGES } from '@infloura/schemas';
 
-export async function runOrchestratorTests(): Promise<void> {
+export async function runOrchestratorTests(): Promise<{
+  success: boolean;
+  testsPassed: number;
+  totalTests: number;
+}> {
   let testsPassed = 0;
 
   function createTestHarness(overrides?: {
@@ -1026,11 +1030,13 @@ export async function runOrchestratorTests(): Promise<void> {
   }
   testsPassed++;
 
-  console.log('Autonomous Marketing Operating System Orchestrator Tests PASSED:', JSON.stringify({
+  const result = {
     success: true,
     testsPassed,
     totalTests: 46,
-  }, null, 2));
+  };
+  console.log('Autonomous Marketing Operating System Orchestrator Tests PASSED:', JSON.stringify(result, null, 2));
+  return result;
 }
 
 // Self-executing runner
