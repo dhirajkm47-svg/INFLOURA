@@ -1,0 +1,15 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "outDir": "./dist",
+    "rootDir": "./src"
+  },
+  "references": [
+    { "path": "../../packages/shared" },
+    { "path": "../../packages/schemas" },
+    { "path": "../../packages/database" },
+    { "path": "../../packages/tools" },
+    { "path": "../../packages/agent-runtime" }
+  ],
+  "include": ["src/**/*"]
+}

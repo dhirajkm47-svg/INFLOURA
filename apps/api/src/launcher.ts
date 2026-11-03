@@ -1,0 +1,495 @@
+import path from 'node:path';
+import type { FastifyInstance } from 'fastify';
+import {
+  createDatabaseClient,
+  initializeSchema,
+  type DatabaseInstance,
+} from '@infloura/database';
+import {
+  createApplicationContext,
+  ExecutionWorker,
+  TelemetryObserverWorker,
+  MockTelemetryObserverProvider,
+  AdapterRegistry,
+  MockExecutionAdapter,
+  InstagramExecutionAdapter,
+  MediaMaintenanceService,
+  WorkerDrainTimeoutError,
+  DatabaseProcessLeaseManager,
+  type ApplicationContext,
+} from '@infloura/tools';
+import { SecretSanitizer } from '@infloura/shared';
+import { loadConfig, type EnvConfig, loadWorkerConfig, type WorkerConfig } from './config/index.js';
+import { buildServer } from './server.js';
+import { defaultProcessLimiter } from './routes/v1/content-drafts.js';
+
+export type UnifiedRuntimeStatus =
+  | 'CREATED'
+  | 'STARTING'
+  | 'RUNNING'
+  | 'STOPPING'
+  | 'DRAIN_TIMED_OUT'
+  | 'STOPPED';
+
+export interface UnifiedLauncherOptions {
+  apiConfig?: EnvConfig | undefined;
+  workerConfig?: (Partial<WorkerConfig> & Record<string, unknown>) | undefined;
+  dbInstance?: DatabaseInstance | undefined;
+}
+
+export interface UnifiedRuntimeInstance {
+  server: FastifyInstance;
+  context: ApplicationContext;
+  dbInstance: DatabaseInstance;
+  outboxWorker: ExecutionWorker;
+  observerWorker: TelemetryObserverWorker;
+  mediaMaintenance: MediaMaintenanceService;
+  processLeaseManager: DatabaseProcessLeaseManager;
+  readonly status: UnifiedRuntimeStatus;
+  readonly isStarted: boolean;
+  start: () => Promise<string>;
+  stop: (signal?: string) => Promise<void>;
+}
+
+/**
+ * Factory for the Unified Production Runtime
+ * Coordinates both Fastify REST API and Background Workers within a single process and persistent database boundary.
+ */
+export async function createUnifiedLauncher(options?: UnifiedLauncherOptions): Promise<UnifiedRuntimeInstance> {
+  // 1. Validate Configurations before starting any component
+  const apiConfig = options?.apiConfig ?? loadConfig();
+  const workerConfig = loadWorkerConfig(options?.workerConfig as Partial<WorkerConfig> | undefined);
+
+  // 2. Initialize Single Shared SQLite Connection with WAL mode
+  const dbPath = apiConfig.INFLOURA_DB_PATH;
+  const dbInstance =
+    options?.dbInstance ??
+    createDatabaseClient({
+      dbPath,
+      wal: true,
+    });
+
+  // Ensure schema tables exist
+  initializeSchema(dbInstance);
+
+  // 3. Create Shared Composition Root with SQLite Repositories
+  const context = createApplicationContext({ dbInstance });
+
+  // 4. Configure Execution Adapters
+  const adapterRegistry = new AdapterRegistry();
+  adapterRegistry.register(
+    new InstagramExecutionAdapter(context.instaFlowClient, {
+      config: {
+        executionMode: workerConfig.INSTAGRAM_EXECUTION_MODE,
+        executionEnabled: workerConfig.INSTAGRAM_EXECUTION_ENABLED,
+      },
+    })
+  );
+  adapterRegistry.register(new MockExecutionAdapter('MOCK_SOCIAL'));
+  adapterRegistry.register(new MockExecutionAdapter('INSTAFLOW_API'));
+
+  const processLeaseManager = new DatabaseProcessLeaseManager(dbInstance.sqlite, {
+    role: 'EXECUTION_WORKER',
+    leaseDurationMs: workerConfig.WORKER_LEASE_DURATION_MS,
+    onFenced: () => {
+      server.log.warn('EXECUTION_WORKER process lease fenced. Halting background outbox worker.');
+      outboxWorker.markStopped();
+      if (outboxTimer) {
+        clearInterval(outboxTimer);
+        outboxTimer = null;
+      }
+    },
+  });
+
+  const outboxWorker = new ExecutionWorker(
+    context.repositories.outbox,
+    adapterRegistry,
+    {
+      workerId: processLeaseManager.instanceId,
+      processLeaseManager,
+      leaseDurationMs: workerConfig.WORKER_LEASE_DURATION_MS,
+      observationRepo: context.repositories.observations,
+      approvalRepo: context.repositories.approvals,
+      allowImmediateDevWindow: process.env['NODE_ENV'] !== 'production',
+      concurrencyLimit: workerConfig.WORKER_CONCURRENCY_LIMIT,
+      shutdownTimeoutMs: workerConfig.WORKER_SHUTDOWN_TIMEOUT_MS,
+    }
+  );
+
+  const observerProvider = new MockTelemetryObserverProvider();
+  const observerWorker = new TelemetryObserverWorker(
+    context.repositories.observations,
+    context.analyticsEngine,
+    observerProvider,
+    {
+      leaseDurationMs: workerConfig.WORKER_LEASE_DURATION_MS,
+    }
+  );
+
+  // 5. Build Fastify Server with Shared Context
+  const server = await buildServer({
+    config: apiConfig,
+    dbInstance,
+    context,
+    autoInitSchema: false,
+  });
+
+  // 6. Initialize Background Media Maintenance Service
+  const mediaMaintenance = new MediaMaintenanceService({
+    draftsRepo: context.repositories.drafts,
+    assetStoreDir: path.resolve('./.infloura/assets/reels'),
+    activeDraftIds: () => defaultProcessLimiter.getActiveDraftIds(),
+    intervalMs: 86_400_000,
+    safetyAgeMs: 300_000,
+    logger: {
+      info: (obj: unknown, msg: string) => server.log.info(obj, msg),
+      warn: (obj: unknown, msg: string) => server.log.warn(obj, msg),
+      error: (obj: unknown, msg: string) => server.log.error(obj, msg),
+    },
+  });
+
+  let outboxTimer: NodeJS.Timeout | null = null;
+  let observerTimer: NodeJS.Timeout | null = null;
+  let status: UnifiedRuntimeStatus = 'CREATED';
+  let isStarted = false;
+  let activeShutdownPromise: Promise<void> | null = null;
+
+  const logCleanupError = (stepName: string, err: unknown) => {
+    const rawMsg = err instanceof Error ? err.message : String(err);
+    const sanitizedMsg = SecretSanitizer.sanitizeString(rawMsg);
+    try {
+      server.log.warn(
+        { step: stepName, error: sanitizedMsg },
+        `Warning: Secondary error encountered during cleanup (${stepName})`
+      );
+    } catch {
+      console.warn(`[INFLOURA Cleanup Warning] ${stepName}: ${sanitizedMsg}`);
+    }
+  };
+
+  const start = async (): Promise<string> => {
+    if (status === 'RUNNING' || status === 'STARTING' || isStarted) {
+      throw new Error('UnifiedRuntime is already started. Duplicate startup rejected.');
+    }
+    status = 'STARTING';
+
+    // Start Fastify HTTP Server
+    const address = await server.listen({
+      port: apiConfig.PORT,
+      host: apiConfig.HOST,
+    });
+
+    try {
+      // Register execution outbox worker health check
+      context.heartbeatService.registerComponent('outboxWorker', {
+        name: 'outboxWorker',
+        isHealthy: () => !outboxWorker.isStalled(),
+        getLastActivityAt: () => outboxWorker.getLastPollAt(),
+      });
+
+      // Register telemetry observer worker health check
+      context.heartbeatService.registerComponent('observerWorker', {
+        name: 'observerWorker',
+        isHealthy: () => !observerWorker.isStalled(),
+        getLastActivityAt: () => observerWorker.getLastPollAt(),
+      });
+
+      // Register media maintenance health check
+      context.heartbeatService.registerComponent('mediaMaintenance', {
+        name: 'mediaMaintenance',
+        isHealthy: () => true,
+        getLastActivityAt: () => new Date().toISOString(),
+      });
+
+      // Acquire single-process execution lease in SQLite
+      await processLeaseManager.acquire();
+
+      // Start Background Subsystems
+      context.heartbeatService.start();
+      context.scheduler.start();
+      context.cycleWorker.start();
+      mediaMaintenance.start();
+      outboxWorker.markStarted();
+      observerWorker.markStarted();
+
+      // Start Outbox Polling Loop using internalized tick mutex
+      outboxTimer = setInterval(() => {
+        void outboxWorker.tick().catch((err) => {
+          server.log.warn({ err }, 'Background outbox worker tick error');
+        });
+      }, workerConfig.WORKER_POLL_INTERVAL_MS);
+
+      // Start Observer Polling Loop
+      observerTimer = setInterval(() => {
+        void (async () => {
+          try {
+            await observerWorker.runOnce();
+          } catch {
+            // Safe observer error absorption
+          }
+        })();
+      }, workerConfig.WORKER_POLL_INTERVAL_MS);
+
+      status = 'RUNNING';
+      isStarted = true;
+      return address;
+    } catch (startupErr) {
+      // Startup Rollback: Cleanly tear down any components started so far, close HTTP listener and DB
+      status = 'STOPPED';
+      isStarted = false;
+
+      outboxWorker.markStopped();
+      observerWorker.markStopped();
+      if (outboxTimer) {
+        clearInterval(outboxTimer);
+        outboxTimer = null;
+      }
+      if (observerTimer) {
+        clearInterval(observerTimer);
+        observerTimer = null;
+      }
+      try {
+        await processLeaseManager.release();
+      } catch (err) {
+        logCleanupError('processLeaseManager.release', err);
+      }
+      try {
+        await context.cycleWorker.stop();
+      } catch (err) {
+        logCleanupError('cycleWorker.stop', err);
+      }
+      try {
+        await mediaMaintenance.stop();
+      } catch (err) {
+        logCleanupError('mediaMaintenance.stop', err);
+      }
+      try {
+        context.scheduler.stop();
+      } catch (err) {
+        logCleanupError('scheduler.stop', err);
+      }
+      try {
+        await observerWorker.stop();
+      } catch (err) {
+        logCleanupError('observerWorker.stop', err);
+      }
+      try {
+        await context.heartbeatService.stop();
+      } catch (err) {
+        logCleanupError('heartbeatService.stop', err);
+      }
+      try {
+        await server.close();
+      } catch (err) {
+        logCleanupError('server.close', err);
+      }
+      if (!options?.dbInstance) {
+        try {
+          dbInstance.close();
+        } catch (err) {
+          logCleanupError('dbInstance.close', err);
+        }
+      }
+      throw startupErr;
+    }
+  };
+
+  const stop = async (signal = 'MANUAL'): Promise<void> => {
+    if (status === 'STOPPING') {
+      return activeShutdownPromise ?? Promise.resolve();
+    }
+    if (status === 'STOPPED') {
+      return Promise.resolve();
+    }
+
+    status = 'STOPPING';
+
+    const performShutdown = async (): Promise<void> => {
+      server.log.info({ signal }, 'Initiating coordinated shutdown of unified production runtime...');
+
+      // Coordinated Bounded Shutdown Sequence:
+      // Step 1: Stop worker polling timers
+      outboxWorker.markStopped();
+      observerWorker.markStopped();
+      if (outboxTimer) {
+        clearInterval(outboxTimer);
+        outboxTimer = null;
+      }
+      if (observerTimer) {
+        clearInterval(observerTimer);
+        observerTimer = null;
+      }
+
+      // Step 2: Bounded execution drain (Fail-Closed contract)
+      let drainClean = false;
+      let drainFailure: Error | null = null;
+
+      try {
+        const drainResult = await outboxWorker.drain(workerConfig.WORKER_SHUTDOWN_TIMEOUT_MS);
+        if (drainResult.drained) {
+          drainClean = true;
+        } else {
+          drainFailure = new WorkerDrainTimeoutError(
+            `OutboxWorker drain timed out after ${workerConfig.WORKER_SHUTDOWN_TIMEOUT_MS}ms with ${drainResult.timedOutCount} active jobs in flight.`,
+            workerConfig.WORKER_SHUTDOWN_TIMEOUT_MS,
+            drainResult.activeJobIds
+          );
+          server.log.warn(
+            {
+              timeoutMs: workerConfig.WORKER_SHUTDOWN_TIMEOUT_MS,
+              timedOutCount: drainResult.timedOutCount,
+              activeJobIds: drainResult.activeJobIds,
+            },
+            'OutboxWorker drain timed out with active jobs still in flight. Skipping SQLite connection closure and lease release to prevent in-flight write corruption.'
+          );
+        }
+      } catch (err: unknown) {
+        drainClean = false;
+        drainFailure = err instanceof Error ? err : new Error(String(err));
+        logCleanupError('outboxWorker.drain', drainFailure);
+      }
+
+      // Step 3: Conditional Lease Release:
+      // ONLY release lease if drain is verified clean AND no error occurred!
+      if (drainClean && !drainFailure) {
+        try {
+          await processLeaseManager.release();
+        } catch (err) {
+          logCleanupError('processLeaseManager.release', err);
+        }
+      } else {
+        server.log.warn(
+          { role: 'EXECUTION_WORKER', instanceId: processLeaseManager.instanceId },
+          'Retaining EXECUTION_WORKER process lease in SQLite because drain timed out or failed with unresolved executions.'
+        );
+      }
+
+      // Step 4: Stop Scheduler
+      try {
+        context.scheduler.stop();
+      } catch (err) {
+        logCleanupError('scheduler.stop', err);
+      }
+
+      // Step 5: Stop Cycle Worker (completes or safely pauses in-flight cycle jobs)
+      try {
+        await context.cycleWorker.stop();
+      } catch (err) {
+        logCleanupError('cycleWorker.stop', err);
+      }
+
+      // Step 6: Stop Media Maintenance Service (halting timers & active scan cooperatively)
+      try {
+        await mediaMaintenance.stop();
+      } catch (err) {
+        logCleanupError('mediaMaintenance.stop', err);
+      }
+
+      // Step 7: Stop Observer Worker
+      try {
+        await observerWorker.stop();
+      } catch (err) {
+        logCleanupError('observerWorker.stop', err);
+      }
+
+      // Step 8: Stop Heartbeat Service (transitions status to SHUTTING_DOWN in SQLite)
+      try {
+        await context.heartbeatService.stop();
+      } catch (err) {
+        logCleanupError('heartbeatService.stop', err);
+      }
+
+      // Step 9: Close Fastify HTTP Server (Only if still listening)
+      if (server.server?.listening) {
+        try {
+          await server.close();
+        } catch (err) {
+          logCleanupError('server.close', err);
+        }
+      }
+
+      // Step 10: Close SQLite Database Connection (ONLY IF internally owned AND clean drain!)
+      if (!options?.dbInstance) {
+        if (drainClean && !drainFailure) {
+          if (dbInstance.sqlite.open) {
+            try {
+              dbInstance.close();
+            } catch (err) {
+              logCleanupError('dbInstance.close', err);
+            }
+          }
+        } else {
+          server.log.error(
+            'Refusing to close SQLite database connection because unresolved outbox executions are still active.'
+          );
+        }
+      }
+
+      // Step 11: State Finalization
+      if (drainFailure) {
+        status = 'DRAIN_TIMED_OUT';
+        isStarted = true;
+        throw drainFailure;
+      } else {
+        status = 'STOPPED';
+        isStarted = false;
+      }
+    };
+
+    activeShutdownPromise = performShutdown().finally(() => {
+      activeShutdownPromise = null;
+    });
+
+    return activeShutdownPromise;
+  };
+
+  return {
+    server,
+    context,
+    dbInstance,
+    outboxWorker,
+    observerWorker,
+    mediaMaintenance,
+    processLeaseManager,
+    get status() {
+      return status;
+    },
+    get isStarted() {
+      return isStarted;
+    },
+    start,
+    stop,
+  };
+}
+
+/**
+ * Production CLI Startup Entrypoint
+ */
+export async function startUnifiedProductionDaemon(): Promise<void> {
+  console.log('[INFLOURA] Starting Unified Production Service (API + Worker)...');
+  const launcher = await createUnifiedLauncher();
+
+  const shutdownHandler = async (signal: string) => {
+    console.log(`\n[INFLOURA] Received ${signal}. Executing coordinated shutdown...`);
+    try {
+      await launcher.stop(signal);
+      console.log('[INFLOURA] Shutdown completed cleanly.');
+      process.exit(0);
+    } catch (err) {
+      console.error('[INFLOURA] Error during coordinated shutdown:', err);
+      process.exit(1);
+    }
+  };
+
+  process.on('SIGINT', () => void shutdownHandler('SIGINT'));
+  process.on('SIGTERM', () => void shutdownHandler('SIGTERM'));
+
+  try {
+    const address = await launcher.start();
+    console.log(`[INFLOURA] Unified Production Service online at ${address}`);
+    console.log('[INFLOURA] Active subsystems: Fastify API v1, IntervalScheduler, MarketingCycleWorker, OutboxWorker, HeartbeatService');
+  } catch (err) {
+    console.error('[INFLOURA] Fatal error during unified service startup:', err);
+    process.exit(1);
+  }
+}

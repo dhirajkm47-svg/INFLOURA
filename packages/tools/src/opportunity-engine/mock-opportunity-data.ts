@@ -1,0 +1,110 @@
+import type { TrendSignal } from '../trend-intelligence/types.js';
+
+export const mockCreatorDMTrend: TrendSignal = {
+  id: 'trend_creator_dm_automation_001',
+  title: 'Instagram DM Automation Transforms Creator Sales Funnels',
+  summary: 'Content creators and coaches are replacing traditional link-in-bio forms with automated Instagram comment-to-DM funnels to deliver lead magnets instantly.',
+  category: 'DM_AUTOMATION',
+  lifecycle: 'GROWING',
+  keywords: ['instagram', 'dm automation', 'creators', 'lead generation', 'reels funnel'],
+  score: {
+    evidenceStrength: 0.92,
+    sourceDiversity: 0.88,
+    recencyScore: 0.95,
+    instaFlowRelevance: 0.98,
+    confidenceScore: 0.93,
+  },
+  evidence: [
+    {
+      sourceUrl: 'https://techgrowth.io/articles/instagram-dm-automation-2026',
+      domain: 'techgrowth.io',
+      title: 'Instagram DM Automation Transforms Creator Sales Funnels',
+      snippet: 'Creators using keyword DM automation are seeing 3x higher opt-in rates compared to link-in-bio.',
+      retrievedAt: '2026-10-06T10:00:00.000Z',
+      publishedAt: '2026-10-04T08:00:00.000Z',
+      isPrimarySource: true,
+      isSyndicated: false,
+    },
+    {
+      sourceUrl: 'https://saasgrowth.com/creator-dm-automation',
+      domain: 'saasgrowth.com',
+      title: 'B2B Creator Growth with DM Automation Funnels',
+      snippet: 'Case study showing B2B SaaS creators scaling pipeline via Instagram direct message workflows.',
+      retrievedAt: '2026-10-06T10:00:00.000Z',
+      publishedAt: '2026-10-03T12:00:00.000Z',
+      isPrimarySource: false,
+      isSyndicated: false,
+    },
+  ],
+  sourceCount: 2,
+  uniqueDomainCount: 2,
+  explanation: 'High confidence trend with strong corroboration across multiple industry publications.',
+  observedAt: '2026-10-06T10:00:00.000Z',
+  warnings: [],
+};
+
+export const mockViralMemeTrend: TrendSignal = {
+  id: 'trend_viral_meme_002',
+  title: 'Celebrity Dance Challenge Sweeps Social Media',
+  summary: 'Viral dance challenge trends across consumer social media platforms with millions of views.',
+  category: 'SOCIAL_MEDIA',
+  lifecycle: 'GROWING',
+  keywords: ['dance challenge', 'celebrity', 'entertainment', 'viral trend'],
+  score: {
+    evidenceStrength: 0.95,
+    sourceDiversity: 0.90,
+    recencyScore: 0.99,
+    instaFlowRelevance: 0.05, // Very low relevance to InstaFlow B2B DM automation
+    confidenceScore: 0.92,
+  },
+  evidence: [
+    {
+      sourceUrl: 'https://entertainmentnews.com/viral-dance',
+      domain: 'entertainmentnews.com',
+      title: 'Celebrity Dance Challenge Sweeps Social Media',
+      snippet: 'Celebrities and millions of users join the viral dance challenge this weekend.',
+      retrievedAt: '2026-10-06T10:00:00.000Z',
+      publishedAt: '2026-10-05T14:00:00.000Z',
+      isPrimarySource: true,
+      isSyndicated: false,
+    },
+  ],
+  sourceCount: 1,
+  uniqueDomainCount: 1,
+  explanation: 'High volume consumer virality but negligible alignment with B2B lead generation.',
+  observedAt: '2026-10-06T10:00:00.000Z',
+  warnings: [],
+};
+
+export const mockSensitiveControversialTrend: TrendSignal = {
+  id: 'trend_sensitive_protest_003',
+  title: 'Global Political Protest and Election Controversy',
+  summary: 'Mass protests and political disputes cause widespread social media debate and controversy.',
+  category: 'INDUSTRY_EVENT',
+  lifecycle: 'GROWING',
+  keywords: ['political', 'protest', 'election', 'controversy', 'crisis'],
+  score: {
+    evidenceStrength: 0.85,
+    sourceDiversity: 0.80,
+    recencyScore: 0.95,
+    instaFlowRelevance: 0.10,
+    confidenceScore: 0.85,
+  },
+  evidence: [
+    {
+      sourceUrl: 'https://worldnews.org/election-protests',
+      domain: 'worldnews.org',
+      title: 'Global Political Protest and Election Controversy',
+      snippet: 'Intense election debate and public demonstrations disrupt normal operations.',
+      retrievedAt: '2026-10-06T10:00:00.000Z',
+      publishedAt: '2026-10-05T11:00:00.000Z',
+      isPrimarySource: true,
+      isSyndicated: false,
+    },
+  ],
+  sourceCount: 1,
+  uniqueDomainCount: 1,
+  explanation: 'High volume political crisis topic requiring strict brand quarantine.',
+  observedAt: '2026-10-06T10:00:00.000Z',
+  warnings: [],
+};

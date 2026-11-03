@@ -1,0 +1,28 @@
+{
+  "name": "@infloura/worker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "scripts": {
+    "build": "tsc",
+    "type-check": "tsc --noEmit",
+    "clean": "tsc --build --clean",
+    "dev": "tsx watch src/index.ts",
+    "start": "node dist/index.js"
+  },
+  "dependencies": {
+    "@infloura/agent-runtime": "workspace:*",
+    "@infloura/database": "workspace:*",
+    "@infloura/schemas": "workspace:*",
+    "@infloura/shared": "workspace:*",
+    "@infloura/tools": "workspace:*",
+    "dotenv": "^16.4.7",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.2"
+  }
+}

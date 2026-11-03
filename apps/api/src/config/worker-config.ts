@@ -1,0 +1,72 @@
+import dotenv from 'dotenv';
+import { z } from 'zod';
+
+dotenv.config();
+
+export const WorkerConfigSchema = z.object({
+  NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+  LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
+  INFLOURA_DB_PATH: z.string().min(1).default('./.infloura/infloura.db'),
+  WORKER_POLL_INTERVAL_MS: z.coerce.number().int().min(500).max(60000).default(5000),
+  WORKER_CONCURRENCY_LIMIT: z.coerce.number().int().min(1).max(20).default(1),
+  WORKER_LEASE_DURATION_MS: z.coerce.number().int().min(10000).max(3600000).default(300_000),
+  WORKER_SHUTDOWN_TIMEOUT_MS: z.coerce.number().int().min(100).max(120000).default(10000),
+  INSTAGRAM_EXECUTION_MODE: z.enum(['MOCK', 'CONTROLLED_INTEGRATION', 'LIVE']).default('MOCK'),
+  INSTAGRAM_EXECUTION_ENABLED: z
+    .union([z.boolean(), z.string()])
+    .transform((val) => val === true || val === 'true')
+    .default(false),
+  INFLOURA_INSTAFLOW_PROVIDER: z.enum(['mock', 'http']).default('mock'),
+  INFLOURA_INSTAFLOW_BASE_URL: z.string().url().default('http://localhost:3000'),
+  INFLOURA_INSTAFLOW_API_KEY: z.string().optional(),
+});
+
+export type WorkerConfig = z.infer<typeof WorkerConfigSchema>;
+
+export function loadWorkerConfig(overrides?: Partial<WorkerConfig>): WorkerConfig {
+  const raw = {
+    NODE_ENV: overrides?.NODE_ENV ?? process.env.NODE_ENV,
+    LOG_LEVEL: overrides?.LOG_LEVEL ?? process.env.LOG_LEVEL,
+    INFLOURA_DB_PATH: overrides?.INFLOURA_DB_PATH ?? process.env.INFLOURA_DB_PATH ?? process.env.DATABASE_URL,
+    WORKER_POLL_INTERVAL_MS: overrides?.WORKER_POLL_INTERVAL_MS ?? process.env.WORKER_POLL_INTERVAL_MS,
+    WORKER_CONCURRENCY_LIMIT: overrides?.WORKER_CONCURRENCY_LIMIT ?? process.env.WORKER_CONCURRENCY_LIMIT,
+    WORKER_LEASE_DURATION_MS: overrides?.WORKER_LEASE_DURATION_MS ?? process.env.WORKER_LEASE_DURATION_MS,
+    WORKER_SHUTDOWN_TIMEOUT_MS: overrides?.WORKER_SHUTDOWN_TIMEOUT_MS ?? process.env.WORKER_SHUTDOWN_TIMEOUT_MS,
+    INSTAGRAM_EXECUTION_MODE: overrides?.INSTAGRAM_EXECUTION_MODE ?? process.env.INSTAGRAM_EXECUTION_MODE,
+    INSTAGRAM_EXECUTION_ENABLED: overrides?.INSTAGRAM_EXECUTION_ENABLED ?? process.env.INSTAGRAM_EXECUTION_ENABLED,
+    INFLOURA_INSTAFLOW_PROVIDER: overrides?.INFLOURA_INSTAFLOW_PROVIDER ?? process.env.INFLOURA_INSTAFLOW_PROVIDER,
+    INFLOURA_INSTAFLOW_BASE_URL: overrides?.INFLOURA_INSTAFLOW_BASE_URL ?? process.env.INFLOURA_INSTAFLOW_BASE_URL,
+    INFLOURA_INSTAFLOW_API_KEY: overrides?.INFLOURA_INSTAFLOW_API_KEY ?? process.env.INFLOURA_INSTAFLOW_API_KEY,
+  };
+
+  const parseResult = WorkerConfigSchema.safeParse(raw);
+  if (!parseResult.success) {
+    const formattedErrors = parseResult.error.issues
+      .map((i) => `  ${i.path.join('.')}: ${i.message}`)
+      .join('\n');
+    throw new Error(`Invalid Worker environment configuration:\n${formattedErrors}`);
+  }
+
+  const config = parseResult.data;
+
+  // Fail-closed safety validation:
+  if (config.INSTAGRAM_EXECUTION_MODE === 'LIVE') {
+    if (!config.INSTAGRAM_EXECUTION_ENABLED) {
+      throw new Error(
+        'Operational Safety Violation: INSTAGRAM_EXECUTION_MODE is "LIVE" but INSTAGRAM_EXECUTION_ENABLED is false (Kill switch active).'
+      );
+    }
+    if (config.INFLOURA_INSTAFLOW_PROVIDER === 'mock') {
+      throw new Error(
+        'Operational Safety Violation: INSTAGRAM_EXECUTION_MODE is "LIVE" but INFLOURA_INSTAFLOW_PROVIDER is "mock". Mock adapter cannot be used for live execution.'
+      );
+    }
+    if (!config.INFLOURA_INSTAFLOW_API_KEY || config.INFLOURA_INSTAFLOW_API_KEY.trim().length === 0) {
+      throw new Error(
+        'Operational Safety Violation: Live execution requires non-empty INFLOURA_INSTAFLOW_API_KEY.'
+      );
+    }
+  }
+
+  return config;
+}
