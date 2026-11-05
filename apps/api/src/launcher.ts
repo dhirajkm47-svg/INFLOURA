@@ -1,4 +1,6 @@
 import path from 'node:path';
+import fs from 'node:fs/promises';
+import { constants } from 'node:fs';
 import type { FastifyInstance } from 'fastify';
 import {
   createDatabaseClient,
@@ -14,6 +16,7 @@ import {
   MockExecutionAdapter,
   InstagramExecutionAdapter,
   MediaMaintenanceService,
+  DraftMediaMutex,
   WorkerDrainTimeoutError,
   DatabaseProcessLeaseManager,
   type ApplicationContext,
@@ -35,6 +38,9 @@ export interface UnifiedLauncherOptions {
   apiConfig?: EnvConfig | undefined;
   workerConfig?: (Partial<WorkerConfig> & Record<string, unknown>) | undefined;
   dbInstance?: DatabaseInstance | undefined;
+  draftMediaMutex?: DraftMediaMutex | undefined;
+  managedMediaDir?: string | undefined;
+  contentDraftOptions?: any | undefined;
 }
 
 export interface UnifiedRuntimeInstance {
@@ -45,6 +51,8 @@ export interface UnifiedRuntimeInstance {
   observerWorker: TelemetryObserverWorker;
   mediaMaintenance: MediaMaintenanceService;
   processLeaseManager: DatabaseProcessLeaseManager;
+  draftMediaMutex: DraftMediaMutex;
+  managedMediaDir: string;
   readonly status: UnifiedRuntimeStatus;
   readonly isStarted: boolean;
   start: () => Promise<string>;
@@ -58,7 +66,33 @@ export interface UnifiedRuntimeInstance {
 export async function createUnifiedLauncher(options?: UnifiedLauncherOptions): Promise<UnifiedRuntimeInstance> {
   // 1. Validate Configurations before starting any component
   const apiConfig = options?.apiConfig ?? loadConfig();
-  const workerConfig = loadWorkerConfig(options?.workerConfig as Partial<WorkerConfig> | undefined);
+  const workerConfigOverrides: Partial<WorkerConfig> = {
+    NODE_ENV: apiConfig.NODE_ENV,
+    INFLOURA_DB_PATH: apiConfig.INFLOURA_DB_PATH,
+    LOG_LEVEL: apiConfig.LOG_LEVEL,
+    ...(options?.managedMediaDir ? { INFLOURA_MANAGED_MEDIA_DIR: options.managedMediaDir } : {}),
+    ...(options?.workerConfig as Partial<WorkerConfig> | undefined),
+  };
+  const workerConfig = loadWorkerConfig(workerConfigOverrides);
+
+  // 1b. Resolve and prepare canonical managed media directory
+  const rawMediaDir =
+    options?.managedMediaDir ||
+    workerConfig.INFLOURA_MANAGED_MEDIA_DIR ||
+    process.env.INFLOURA_MANAGED_MEDIA_DIR ||
+    './.infloura/assets/reels';
+  const canonicalManagedMediaDir = path.resolve(rawMediaDir);
+
+  try {
+    await fs.mkdir(canonicalManagedMediaDir, { recursive: true });
+    await fs.access(canonicalManagedMediaDir, constants.R_OK | constants.W_OK);
+  } catch (err: unknown) {
+    console.error(`[INFLOURA] Fatal error: Managed media directory "${canonicalManagedMediaDir}" is not accessible:`, err);
+    throw err;
+  }
+
+  // 1c. Instantiate singleton shared DraftMediaMutex
+  const draftMediaMutex = options?.draftMediaMutex ?? new DraftMediaMutex();
 
   // 2. Initialize Single Shared SQLite Connection with WAL mode
   const dbPath = apiConfig.INFLOURA_DB_PATH;
@@ -132,12 +166,19 @@ export async function createUnifiedLauncher(options?: UnifiedLauncherOptions): P
     dbInstance,
     context,
     autoInitSchema: false,
+    managedMediaDir: canonicalManagedMediaDir,
+    contentDraftOptions: {
+      ...options?.contentDraftOptions,
+      managedMediaDir: canonicalManagedMediaDir,
+      draftMediaMutex,
+    },
   });
 
   // 6. Initialize Background Media Maintenance Service
   const mediaMaintenance = new MediaMaintenanceService({
     draftsRepo: context.repositories.drafts,
-    assetStoreDir: path.resolve('./.infloura/assets/reels'),
+    assetStoreDir: canonicalManagedMediaDir,
+    draftMediaMutex,
     activeDraftIds: () => defaultProcessLimiter.getActiveDraftIds(),
     intervalMs: 86_400_000,
     safetyAgeMs: 300_000,
@@ -399,18 +440,53 @@ export async function createUnifiedLauncher(options?: UnifiedLauncherOptions): P
         logCleanupError('heartbeatService.stop', err);
       }
 
-      // Step 9: Close Fastify HTTP Server (Only if still listening)
+      // Step 9: Close Fastify HTTP Server (Bounded with 10s timeout)
+      let serverCloseClean = true;
       if (server.server?.listening) {
         try {
-          await server.close();
-        } catch (err) {
-          logCleanupError('server.close', err);
+          const serverCloseTimeoutMs = 10_000;
+          const closePromise = server.close();
+          const timeoutPromise = new Promise<void>((_, reject) => {
+            const t = setTimeout(
+              () => reject(new Error(`ServerCloseTimeoutError: server.close() exceeded ${serverCloseTimeoutMs}ms`)),
+              serverCloseTimeoutMs
+            );
+            if (typeof t.unref === 'function') t.unref();
+          });
+          await Promise.race([closePromise, timeoutPromise]);
+        } catch (err: unknown) {
+          serverCloseClean = false;
+          drainClean = false;
+          drainFailure = err instanceof Error ? err : new Error(String(err));
+          logCleanupError('server.close', drainFailure);
         }
+      }
+
+      // Step 9.5: Drain Draft Media Mutex (Allow in-flight render operations to finish within 10s)
+      let mediaDrainClean = true;
+      try {
+        const drained = await draftMediaMutex.drain({ gracePeriodMs: 10_000 });
+        if (!drained) {
+          mediaDrainClean = false;
+          drainClean = false;
+          drainFailure = new Error('MediaMutexDrainTimeoutError: In-flight media operations did not drain within 10,000ms.');
+          server.log.warn(
+            { timeoutMs: 10_000 },
+            'DraftMediaMutex drain timed out with active render operations still in flight.'
+          );
+        }
+      } catch (err: unknown) {
+        mediaDrainClean = false;
+        drainClean = false;
+        drainFailure = err instanceof Error ? err : new Error(String(err));
+        logCleanupError('draftMediaMutex.drain', drainFailure);
+      } finally {
+        draftMediaMutex.destroy();
       }
 
       // Step 10: Close SQLite Database Connection (ONLY IF internally owned AND clean drain!)
       if (!options?.dbInstance) {
-        if (drainClean && !drainFailure) {
+        if (drainClean && mediaDrainClean && serverCloseClean && !drainFailure) {
           if (dbInstance.sqlite.open) {
             try {
               dbInstance.close();
@@ -420,7 +496,7 @@ export async function createUnifiedLauncher(options?: UnifiedLauncherOptions): P
           }
         } else {
           server.log.error(
-            'Refusing to close SQLite database connection because unresolved outbox executions are still active.'
+            'Refusing to close SQLite database connection because unresolved outbox executions, server close, or media operations did not drain cleanly.'
           );
         }
       }
@@ -451,6 +527,8 @@ export async function createUnifiedLauncher(options?: UnifiedLauncherOptions): P
     observerWorker,
     mediaMaintenance,
     processLeaseManager,
+    draftMediaMutex,
+    managedMediaDir: canonicalManagedMediaDir,
     get status() {
       return status;
     },

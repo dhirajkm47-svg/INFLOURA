@@ -20,6 +20,7 @@ import { mediaRoutes } from './media.js';
 
 export interface V1RoutesOptions {
   contentDrafts?: ContentDraftRoutesOptions | undefined;
+  managedMediaDir?: string | undefined;
 }
 
 export const v1Routes = (
@@ -66,7 +67,11 @@ export const v1Routes = (
 
     // 3. Content Drafts, Media Streaming & Human Approvals
     await fastify.register(contentDraftRoutes(context.repositories, authenticator, options?.contentDrafts));
-    await fastify.register(mediaRoutes(context.repositories, authenticator));
+    await fastify.register(
+      mediaRoutes(context.repositories, authenticator, {
+        managedMediaDir: options?.managedMediaDir ?? options?.contentDrafts?.managedMediaDir,
+      })
+    );
     await fastify.register(approvalRoutes(context.repositories, authenticator));
     await fastify.register(outboxRoutes(context.repositories, authenticator));
 

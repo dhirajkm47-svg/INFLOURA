@@ -20,12 +20,21 @@ import {
   type ITextToSpeechProvider,
   type IVideoRenderer,
   type IFfmpegBinaryResolver,
+  DraftMediaMutex,
+  defaultProcessDraftMediaMutex,
 } from '@infloura/tools';
 import type { ApiRepositories } from '../../plugins/container.js';
 import { requireAuth, type IAuthenticator } from '../../security/index.js';
 
 const DraftParamSchema = z.object({
-  id: z.string().min(1),
+  id: z
+    .string()
+    .min(1)
+    .max(190)
+    .regex(
+      /^[a-zA-Z0-9_\-]+$/,
+      'Draft ID must contain only ASCII alphanumeric, hyphen, or underscore characters and be at most 190 characters'
+    ),
 });
 
 export type AcquireSlotResult =
@@ -103,6 +112,7 @@ export interface ContentDraftRoutesOptions {
   managedMediaDir?: string | undefined;
   platform?: NodeJS.Platform | (() => NodeJS.Platform) | undefined;
   concurrencyLimiter?: RenderConcurrencyLimiter | undefined;
+  draftMediaMutex?: DraftMediaMutex | undefined;
 }
 
 export const contentDraftRoutes = (
@@ -111,6 +121,7 @@ export const contentDraftRoutes = (
   options?: ContentDraftRoutesOptions
 ): FastifyPluginAsync => {
   const limiter = options?.concurrencyLimiter ?? defaultProcessLimiter;
+  const mutex = options?.draftMediaMutex ?? defaultProcessDraftMediaMutex;
 
   return async (fastify) => {
     const app = fastify.withTypeProvider<ZodTypeProvider>();
@@ -219,8 +230,26 @@ export const contentDraftRoutes = (
         }
 
         let slotAcquired = true;
+        let releaseMutex: (() => void) | null = null;
 
         try {
+          // 1b. Shared per-draft mutex acquisition with slot-leak protection
+          try {
+            releaseMutex = await mutex.acquire(draftId, 30_000);
+          } catch (err: any) {
+            limiter.release(draftId);
+            slotAcquired = false;
+            request.log.error({ err, draftId }, 'DraftMediaMutex acquisition failed');
+            return reply.status(503).send({
+              success: false,
+              error: {
+                code: 'RENDER_MUTEX_TIMEOUT',
+                message: `Failed to acquire render lock for draft "${draftId}": ${err.message || String(err)}`,
+              },
+              timestamp: new Date().toISOString(),
+            });
+          }
+
           // 2. Fetch target draft
         const draft = await repos.drafts.getById(draftId);
         if (!draft) {
@@ -451,8 +480,12 @@ export const contentDraftRoutes = (
           timestamp: new Date().toISOString(),
         });
       } finally {
-        if (slotAcquired) {
-          limiter.release(draftId);
+        try {
+          releaseMutex?.();
+        } finally {
+          if (slotAcquired) {
+            limiter.release(draftId);
+          }
         }
       }
       }

@@ -2,23 +2,21 @@ services:
   - type: web
     name: infloura-staging
     runtime: node
-    plan: starter
+    plan: free
     region: oregon
     numInstances: 1
     buildCommand: pnpm install --frozen-lockfile && pnpm build
     startCommand: node apps/api/dist/index.js
     healthCheckPath: /health/readiness
-    disk:
-      name: infloura-data
-      mountPath: /var/data
-      sizeGB: 1
     envVars:
       - key: NODE_ENV
         value: production
       - key: HOST
         value: 0.0.0.0
       - key: INFLOURA_DB_PATH
-        value: /var/data/infloura.db
+        value: ./.infloura/infloura.db
+      - key: INFLOURA_MANAGED_MEDIA_DIR
+        value: ./.infloura/assets/reels
       - key: LOG_LEVEL
         value: info
       - key: INSTAGRAM_EXECUTION_MODE
@@ -32,4 +30,6 @@ services:
       - key: INFLOURA_OPERATOR_KEY
         generateValue: true
       - key: INFLOURA_READONLY_KEY
+        generateValue: true
+      - key: INFLOURA_MEDIA_TICKET_SECRET
         generateValue: true

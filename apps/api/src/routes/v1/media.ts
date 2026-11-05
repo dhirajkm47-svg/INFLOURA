@@ -26,14 +26,34 @@ const MediaQuerySchema = z.object({
 
 const VALID_MEDIA_FILENAME_PATTERN = /^ast_reel_[a-zA-Z0-9_\-\.]+\.mp4$/;
 
+export interface MediaRoutesOptions {
+  ticketService?: IMediaTicketService | undefined;
+  managedMediaDir?: string | undefined;
+}
+
 export const mediaRoutes = (
   contextOrRepos: ApplicationContext | ApiRepositories,
   authenticator: IAuthenticator,
-  customTicketService?: IMediaTicketService
+  customTicketServiceOrOptions?: IMediaTicketService | MediaRoutesOptions,
+  legacyManagedMediaDir?: string
 ): FastifyPluginAsync => {
   const repos: ApiRepositories =
     'repositories' in contextOrRepos ? (contextOrRepos as ApplicationContext).repositories : contextOrRepos;
-  const ticketService: IMediaTicketService = customTicketService || new MediaTicketService();
+
+  let ticketService: IMediaTicketService;
+  let resolvedManagedMediaDir: string | undefined;
+
+  if (
+    customTicketServiceOrOptions &&
+    typeof (customTicketServiceOrOptions as any).createTicket === 'function'
+  ) {
+    ticketService = customTicketServiceOrOptions as IMediaTicketService;
+    resolvedManagedMediaDir = legacyManagedMediaDir;
+  } else {
+    const opts = customTicketServiceOrOptions as MediaRoutesOptions | undefined;
+    ticketService = opts?.ticketService || new MediaTicketService();
+    resolvedManagedMediaDir = opts?.managedMediaDir || legacyManagedMediaDir;
+  }
 
   return async (fastify) => {
     const app = fastify.withTypeProvider<ZodTypeProvider>();
@@ -65,7 +85,7 @@ export const mediaRoutes = (
 
       // 2. Strict directory containment
       const managedDir = path.resolve(
-        process.env.INFLOURA_MANAGED_MEDIA_DIR || './.infloura/assets/reels'
+        resolvedManagedMediaDir || process.env.INFLOURA_MANAGED_MEDIA_DIR || './.infloura/assets/reels'
       );
       const resolvedPath = path.resolve(managedDir, filename);
 
@@ -96,11 +116,23 @@ export const mediaRoutes = (
         }
       } catch (err: any) {
         if (err.code === 'ENOENT') {
+          const isReferenced = await repos.drafts.isMediaFilenameReferenced(filename);
+          if (isReferenced) {
+            return reply.status(404).send({
+              success: false,
+              error: {
+                code: 'MEDIA_EXPIRED_EPHEMERAL',
+                message:
+                  'The requested media asset has expired due to ephemeral container lifecycle reset. The draft record remains intact; trigger a re-render to regenerate the reel.',
+              },
+              timestamp: new Date().toISOString(),
+            });
+          }
           return reply.status(404).send({
             success: false,
             error: {
-              code: 'NOT_FOUND',
-              message: `Media file "${filename}" was not found on disk.`,
+              code: 'UNREFERENCED_ASSET',
+              message: `Media asset "${filename}" was not found on disk and is not referenced by any active draft.`,
             },
             timestamp: new Date().toISOString(),
           });
@@ -279,6 +311,24 @@ export const mediaRoutes = (
       request.raw.on('close', () => {
         if (!stream.destroyed) stream.destroy();
       });
+      stream.on('error', (err: any) => {
+        if (!reply.raw.headersSent) {
+          if (err.code === 'ENOENT') {
+            void reply.status(404).send({
+              success: false,
+              error: {
+                code: 'MEDIA_EXPIRED_EPHEMERAL',
+                message: 'The requested media asset has expired due to ephemeral container lifecycle reset.',
+              },
+              timestamp: new Date().toISOString(),
+            });
+            return;
+          }
+        }
+        if (!stream.destroyed) {
+          stream.destroy();
+        }
+      });
 
       return reply.send(stream);
     };
@@ -316,7 +366,7 @@ export const mediaRoutes = (
 
         // 2. Strict directory containment
         const managedDir = path.resolve(
-          process.env.INFLOURA_MANAGED_MEDIA_DIR || './.infloura/assets/reels'
+          resolvedManagedMediaDir || process.env.INFLOURA_MANAGED_MEDIA_DIR || './.infloura/assets/reels'
         );
         const resolvedPath = path.resolve(managedDir, filename);
 

@@ -38,6 +38,7 @@ export interface ServerOptions {
   logger?: FastifyServerOptions['logger'];
   autoInitSchema?: boolean;
   contentDraftOptions?: ContentDraftRoutesOptions | undefined;
+  managedMediaDir?: string | undefined;
   webStaticDir?: string | false | undefined;
 }
 
@@ -152,7 +153,10 @@ export async function buildServer(options?: ServerOptions): Promise<FastifyInsta
 
   // 7. Register Versioned API Routes (/v1)
   await app.register(
-    v1Routes(context, authenticator, { contentDrafts: options?.contentDraftOptions }),
+    v1Routes(context, authenticator, {
+      contentDrafts: options?.contentDraftOptions,
+      managedMediaDir: options?.managedMediaDir ?? options?.contentDraftOptions?.managedMediaDir,
+    }),
     { prefix: '/v1' }
   );
 

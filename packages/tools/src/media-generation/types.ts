@@ -284,6 +284,7 @@ export interface ReconcileManagedAssetsOptions {
   assetStoreDir?: string | undefined;
   safetyAgeMs?: number | undefined;
   activeDraftIds?: Set<string> | (() => Set<string>) | undefined;
+  draftMediaMutex?: any | undefined;
   signal?: AbortSignal | undefined;
   statFn?: ((filePath: string) => Promise<{ mtimeMs: number }>) | undefined;
   readdirFn?: ((dirPath: string) => Promise<string[]>) | undefined;
@@ -296,6 +297,7 @@ export interface ReconcileManagedAssetsResult {
   orphansRemoved: number;
   orphansPreservedDueToAge: number;
   orphansPreservedDueToActiveDraft: number;
+  orphansPreservedDueToUnidentifiableDraft?: number | undefined;
   removedPaths: string[];
 }
 

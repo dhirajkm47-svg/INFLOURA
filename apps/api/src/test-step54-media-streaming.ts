@@ -739,7 +739,11 @@ export async function runStep545MediaStreamingApiTests(): Promise<{
       testsPassed++;
     } finally {
       simulateFfmpegUnavailable = false;
-      process.env.NODE_ENV = prevNodeEnv;
+      if (prevNodeEnv !== undefined) {
+        process.env.NODE_ENV = prevNodeEnv;
+      } else {
+        delete process.env.NODE_ENV;
+      }
     }
 
     // ==========================================================================

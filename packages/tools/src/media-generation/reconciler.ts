@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { IContentDraftRepository } from '@infloura/database';
 import type { ReconcileManagedAssetsOptions, ReconcileManagedAssetsResult } from './types.js';
+import type { DraftMediaMutex } from './draft-media-mutex.js';
 
 export const DEFAULT_ASSET_STORE_DIR = path.resolve('./.infloura/assets/reels');
 /**
@@ -75,6 +76,7 @@ export async function reconcileManagedMediaAssets(
   let orphansRemoved = 0;
   let orphansPreservedDueToAge = 0;
   let orphansPreservedDueToActiveDraft = 0;
+  let orphansPreservedDueToUnidentifiableDraft = 0;
   const removedPaths: string[] = [];
   const now = Date.now();
 
@@ -108,7 +110,7 @@ export async function reconcileManagedMediaAssets(
       continue;
     }
 
-    // Tier 3: Unreferenced and not in-flight: check age threshold
+    // Tier 3: Unreferenced and not in-flight: check age threshold & synchronization
     try {
       const { mtimeMs } = await statFn(fullPath);
       const ageMs = now - mtimeMs;
@@ -116,13 +118,49 @@ export async function reconcileManagedMediaAssets(
       if (ageMs < safetyAgeMs) {
         orphansPreservedDueToAge++;
       } else {
-        // Cooperative cancellation check before unlinking
+        // Filename grammar & candidate draft extraction
+        const match = name.match(/^ast_reel_(.+?)(?:_(\d{10,14})_([a-f0-9]{8}))?\.mp4$/i);
+        const candidateDraftId = match ? match[1] : null;
+
+        // Fail-closed guard: if unidentifiable, hashed, or malformed, never unlink!
+        if (!candidateDraftId || candidateDraftId.startsWith('h_') || candidateDraftId.length > 190) {
+          orphansPreservedDueToUnidentifiableDraft++;
+          continue;
+        }
+
+        // Cooperative cancellation check before acquiring lock or unlinking
         if (options?.signal?.aborted) {
           break;
         }
-        await unlinkFn(fullPath);
-        orphansRemoved++;
-        removedPaths.push(fullPath);
+
+        let releaseMutex: (() => void) | null = null;
+        if (options?.draftMediaMutex) {
+          try {
+            releaseMutex = await options.draftMediaMutex.acquire(candidateDraftId, 10_000);
+          } catch {
+            // Lock acquisition failed or timed out: preserve candidate for next cycle
+            continue;
+          }
+        }
+
+        try {
+          // Point-in-time SQLite reference re-check under the shared mutex
+          const isStillReferenced = await draftsRepo.isMediaFilenameReferenced(name);
+          if (isStillReferenced) {
+            activeReferencedFiles++;
+            continue;
+          }
+
+          if (options?.signal?.aborted) {
+            break;
+          }
+
+          await unlinkFn(fullPath);
+          orphansRemoved++;
+          removedPaths.push(fullPath);
+        } finally {
+          releaseMutex?.();
+        }
       }
     } catch {
       // Ignore stat/unlink failure for individual transient files (e.g. Windows file locking EBUSY/EPERM)
@@ -135,6 +173,7 @@ export async function reconcileManagedMediaAssets(
     orphansRemoved,
     orphansPreservedDueToAge,
     orphansPreservedDueToActiveDraft,
+    orphansPreservedDueToUnidentifiableDraft,
     removedPaths,
   };
 }
@@ -145,6 +184,7 @@ export interface MediaMaintenanceServiceOptions {
   intervalMs?: number | undefined;
   safetyAgeMs?: number | undefined;
   activeDraftIds?: Set<string> | (() => Set<string>) | undefined;
+  draftMediaMutex?: DraftMediaMutex | undefined;
   sweepOnStartup?: boolean | undefined;
   statFn?: ((filePath: string) => Promise<{ mtimeMs: number }>) | undefined;
   readdirFn?: ((dirPath: string) => Promise<string[]>) | undefined;
@@ -237,6 +277,7 @@ export class MediaMaintenanceService {
           assetStoreDir: this.options.assetStoreDir,
           safetyAgeMs: this.safetyAgeMs,
           activeDraftIds: this.options.activeDraftIds,
+          draftMediaMutex: this.options.draftMediaMutex,
           signal: controller.signal,
           statFn: this.options.statFn,
           readdirFn: this.options.readdirFn,

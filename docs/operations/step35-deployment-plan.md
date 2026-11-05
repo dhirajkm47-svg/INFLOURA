@@ -1,9 +1,9 @@
 # STEP 35 — Deployment Plan & Operational Runbook
 
 **Service:** INFLOURA (Autonomous AI Marketing Operating System)  
-**Target Environment:** Render Cloud Platform  
+**Target Environment:** Render Cloud Platform (Render Free Web Service Tier)  
 **Initial Deployment Mode:** Safe Mock Execution (`INSTAGRAM_EXECUTION_ENABLED=false`, `INSTAGRAM_EXECUTION_MODE=MOCK`, `INFLOURA_INSTAFLOW_PROVIDER=mock`)  
-**Architecture Model:** Single Unified Web Service + Persistent Disk (SQLite WAL)
+**Architecture Model:** Single Unified Production Daemon (Topology A: Node.js API + Background Workers + In-Memory Mutex, Ephemeral Non-Durable Storage, ₹0 Hosting Cost)
 
 ---
 
@@ -16,7 +16,8 @@
                                           │
                                           ▼
                       ┌────────────────────────────────────────┐
-                      │ Render Web Service: `infloura-app`     │
+                      │ Render Web Service: `infloura-staging` │
+                      │ Plan: Free (₹0 Compute, Ephemeral Disk)│
                       │ Environment: Node 20+ (ESM)            │
                       │ Start Command: `node dist/index.js`    │
                       │ Port: 4000 (Exposed via Render Router) │
@@ -28,8 +29,13 @@
                       │  └──────────────────┬───────────────┘  │
                       │                     │                  │
                       │  ┌──────────────────┴───────────────┐  │
+                      │  │ Shared Concurrency & Locking     │  │
+                      │  │ (Limiter + DraftMediaMutex)      │  │
+                      │  └──────────────────┬───────────────┘  │
+                      │                     │                  │
+                      │  ┌──────────────────┴───────────────┐  │
                       │  │ Background Workers & Scheduler   │  │
-                      │  │ (Heartbeat, Cycle, Outbox Worker)│  │
+                      │  │ (Heartbeat, Cycle, Outbox, Media)│  │
                       │  └──────────────────┬───────────────┘  │
                       │                     │                  │
                       │                     ▼                  │
@@ -37,10 +43,10 @@
                       └─────────────────────┬──────────────────┘
                                             ▼
                            ┌─────────────────────────────────┐
-                           │ Render Persistent Disk          │
-                           │ Mount Path: `/data`             │
-                           │ Database: `/data/infloura.db`   │
-                           │ Size: 1 GB - 10 GB (Starter)    │
+                           │ Local Ephemeral Container Disk  │
+                           │ SQLite DB: ./.infloura/infloura.db
+                           │ Media Dir: ./.infloura/assets/reels
+                           │ Durability: Non-durable / Demo  │
                            └─────────────────────────────────┘
 ```
 
@@ -57,7 +63,9 @@ Set the following environment variables in the Render Dashboard under **Environm
 | `NODE_ENV` | `production` | Enables production security guards and suppresses dev bypasses. |
 | `PORT` | `4000` (or leave empty if assigned by Render) | Listening port for Fastify server. |
 | `HOST` | `0.0.0.0` | Binds server to all interfaces inside the Render container. |
-| `INFLOURA_DB_PATH` | `/data/infloura.db` | Points SQLite to the mounted Render Persistent Disk. |
+| `INFLOURA_DB_PATH` | `./.infloura/infloura.db` | Points SQLite to the local container data directory (ephemeral/demo). |
+| `INFLOURA_MANAGED_MEDIA_DIR` | `./.infloura/assets/reels` | Canonical directory for managed reel MP4 files. |
+| `INFLOURA_MEDIA_TICKET_SECRET` | `<GENERATE_32+_CHAR_SECRET>` | Cryptographic secret for signing ephemeral streaming tickets (Render Blueprint: `generateValue: true`). |
 | `LOG_LEVEL` | `info` | Standard production logging level. |
 | `WORKER_POLL_INTERVAL_MS`| `5000` | Outbox polling frequency (5 seconds). |
 | `WORKER_LEASE_DURATION_MS`| `300000` | 5-minute worker execution lease timeout. |
@@ -80,19 +88,18 @@ Set the following environment variables in the Render Dashboard under **Environm
 
 ### Phase B: Render Service Provisioning
 1. **Create Web Service:**
-   - Name: `infloura-app`
+   - Name: `infloura-staging`
+   - Plan: `Free`
    - Runtime: `Node` (or Docker)
    - Repository: Connect INFLOURA git repository.
    - Branch: `main` (or release branch).
 2. **Configure Build & Start Commands:**
    - Build Command: `pnpm install --frozen-lockfile && pnpm build`
    - Start Command: `node apps/api/dist/index.js`
-3. **Attach Persistent Disk:**
-   - Disk Name: `infloura-data`
-   - Mount Path: `/data`
-   - Size: `1 GB` (or `10 GB`)
+3. **Storage Configuration:**
+   - Ephemeral container storage (No persistent disk attached on Free tier).
 4. **Configure Health Check Path:**
-   - Health Check Path: `/health`
+   - Health Check Path: `/health/readiness`
 
 ---
 
@@ -161,27 +168,31 @@ Trigger a test marketing cycle through the API or UI.
 
 ---
 
-## 5. Backup, Restore, and Disaster Recovery
+## 5. Backup, Restore, and Ephemeral Storage Guidance
 
-### Hot Backup Procedure
+> [!WARNING]
+> On the Render Free tier, storage is ephemeral and non-durable. Container resets, image re-deploys, or container rebuilds re-provision a clean filesystem. For persistent multi-month production deployments, an external managed database (e.g. Turso / LibSQL) or persistent storage is required (Step 68B).
+
+### Backup Procedure
 To create a consistent, live backup of the SQLite database while the application is running:
-1. SSH into the Render container (via Render Web Shell):
+1. In the terminal / web shell:
    ```bash
    node -e "
      const Database = require('better-sqlite3');
-     const db = new Database('/data/infloura.db');
-     db.prepare('VACUUM INTO ?').run('/data/backups/infloura-backup-' + Date.now() + '.db');
-     console.log('Hot backup created successfully.');
+     const db = new Database('./.infloura/infloura.db');
+     db.prepare('VACUUM INTO ?').run('./.infloura/infloura-backup-' + Date.now() + '.db');
+     console.log('Backup created successfully.');
    "
    ```
-2. Download or mirror the backup snapshot to off-site cloud storage.
+2. Mirror the snapshot to off-site cloud storage.
 
 ### Restoration Procedure
-In the event of data corruption or catastrophic failure:
-1. Stop the web service in the Render dashboard.
-2. In the Render Shell / Volume Manager, replace `/data/infloura.db` with the verified backup file.
-3. Remove any stale `-wal` or `-shm` temporary files (`rm -f /data/infloura.db-wal /data/infloura.db-shm`).
-4. Restart the web service and verify `/health/readiness` returns `200 READY`.
+In the event of data recovery or manual restoration:
+1. Stop the web service.
+2. Replace `./.infloura/infloura.db` with the verified backup file.
+3. Only while the service is completely STOPPED, remove any orphaned `-wal` or `-shm` temporary files from the previous run (`rm -f ./.infloura/infloura.db-wal ./.infloura/infloura.db-shm`).
+4. NEVER delete WAL files while the application process is running (doing so corrupts the database B-tree).
+5. Restart the web service and verify `/health/readiness` returns `200 READY`.
 
 ---
 

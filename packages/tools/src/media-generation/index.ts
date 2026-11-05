@@ -12,4 +12,5 @@ export * from './ffmpeg/ffmpeg-renderer.js';
 export * from './verification.js';
 export * from './reconciler.js';
 export * from './orchestrator.js';
+export * from './draft-media-mutex.js';
 export * from './smoke-test.js';

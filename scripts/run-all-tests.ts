@@ -64,6 +64,7 @@ import { runStep57ApprovalRevocationTests } from '../apps/api/src/test-step57-ap
 import { runStep57OutboxRecoveryAndAtomicClaimTests } from '../apps/api/src/test-step57-outbox-recovery-and-atomic-claim-safety.js';
 import { runWorkerDaemonTests } from '../apps/worker/src/test-worker-daemon.js';
 import { runStep64WebConsoleServingTests } from '../apps/api/src/test-step64-web-console-serving.js';
+import { runStep68aRenderDeploymentReconciliationTests } from '../apps/api/src/test-step68a-render-deployment-reconciliation.js';
 
 
 
@@ -291,6 +292,11 @@ async function main() {
       name: 'Production Web Console Serving (Step 64 Web)',
       fn: runStep64WebConsoleServingTests,
       defaultCount: 20,
+    },
+    {
+      name: 'Render Deployment & Media Persistence Reconciliation (Step 68A)',
+      fn: runStep68aRenderDeploymentReconciliationTests,
+      defaultCount: 32,
     },
   ];
 

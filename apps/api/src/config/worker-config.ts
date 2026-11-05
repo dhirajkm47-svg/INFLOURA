@@ -7,6 +7,7 @@ export const WorkerConfigSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
   INFLOURA_DB_PATH: z.string().min(1).default('./.infloura/infloura.db'),
+  INFLOURA_MANAGED_MEDIA_DIR: z.string().min(1).default('./.infloura/assets/reels'),
   WORKER_POLL_INTERVAL_MS: z.coerce.number().int().min(500).max(60000).default(5000),
   WORKER_CONCURRENCY_LIMIT: z.coerce.number().int().min(1).max(20).default(1),
   WORKER_LEASE_DURATION_MS: z.coerce.number().int().min(10000).max(3600000).default(300_000),
@@ -24,10 +25,12 @@ export const WorkerConfigSchema = z.object({
 export type WorkerConfig = z.infer<typeof WorkerConfigSchema>;
 
 export function loadWorkerConfig(overrides?: Partial<WorkerConfig>): WorkerConfig {
+  const rawNodeEnv = overrides?.NODE_ENV ?? process.env.NODE_ENV;
   const raw = {
-    NODE_ENV: overrides?.NODE_ENV ?? process.env.NODE_ENV,
+    NODE_ENV: rawNodeEnv === 'undefined' ? undefined : rawNodeEnv,
     LOG_LEVEL: overrides?.LOG_LEVEL ?? process.env.LOG_LEVEL,
     INFLOURA_DB_PATH: overrides?.INFLOURA_DB_PATH ?? process.env.INFLOURA_DB_PATH ?? process.env.DATABASE_URL,
+    INFLOURA_MANAGED_MEDIA_DIR: overrides?.INFLOURA_MANAGED_MEDIA_DIR ?? process.env.INFLOURA_MANAGED_MEDIA_DIR,
     WORKER_POLL_INTERVAL_MS: overrides?.WORKER_POLL_INTERVAL_MS ?? process.env.WORKER_POLL_INTERVAL_MS,
     WORKER_CONCURRENCY_LIMIT: overrides?.WORKER_CONCURRENCY_LIMIT ?? process.env.WORKER_CONCURRENCY_LIMIT,
     WORKER_LEASE_DURATION_MS: overrides?.WORKER_LEASE_DURATION_MS ?? process.env.WORKER_LEASE_DURATION_MS,
