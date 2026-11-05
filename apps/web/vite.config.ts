@@ -3,7 +3,9 @@ import react from '@vitejs/plugin-react';
 
 // https://vitejs.dev/config/
 export default defineConfig({
-  base: '/ui/',
+  // Render's API currently serves the console below /ui/, while Vercel serves
+  // the frontend from the domain root.
+  base: process.env.VERCEL ? '/' : '/ui/',
   build: {
     outDir: 'dist/client',
     emptyOutDir: true,
