@@ -65,6 +65,7 @@ import { runStep57OutboxRecoveryAndAtomicClaimTests } from '../apps/api/src/test
 import { runWorkerDaemonTests } from '../apps/worker/src/test-worker-daemon.js';
 import { runStep64WebConsoleServingTests } from '../apps/api/src/test-step64-web-console-serving.js';
 import { runStep68aRenderDeploymentReconciliationTests } from '../apps/api/src/test-step68a-render-deployment-reconciliation.js';
+import { runStep69CorsSecurityTests } from '../apps/api/src/test-step69-cors-security.js';
 
 
 
@@ -297,6 +298,11 @@ async function main() {
       name: 'Render Deployment & Media Persistence Reconciliation (Step 68A)',
       fn: runStep68aRenderDeploymentReconciliationTests,
       defaultCount: 32,
+    },
+    {
+      name: 'CORS Security Policy & Fail-Closed Origin Enforcement (Step 69 CORS)',
+      fn: runStep69CorsSecurityTests,
+      defaultCount: 24,
     },
   ];
 

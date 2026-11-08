@@ -14,7 +14,7 @@ import {
   createApplicationContext,
   type ApplicationContext,
 } from '@infloura/tools';
-import { loadConfig, type EnvConfig } from './config/index.js';
+import { loadConfig, resolveAllowedCorsOrigins, DEFAULT_DEVELOPMENT_ORIGINS, type EnvConfig } from './config/index.js';
 import type { ApiRepositories } from './plugins/container.js';
 import { errorHandler } from './plugins/error-handler.js';
 import {
@@ -29,8 +29,22 @@ import { v1Routes } from './routes/v1/index.js';
 import type { ContentDraftRoutesOptions } from './routes/v1/content-drafts.js';
 import { webConsolePlugin } from './plugins/web-console.js';
 
+export const PRODUCTION_ALLOWED_HEADERS = [
+  'Content-Type',
+  'Authorization',
+  'x-api-key',
+  'x-correlation-id',
+];
+
+export const DEVELOPMENT_ALLOWED_HEADERS = [
+  ...PRODUCTION_ALLOWED_HEADERS,
+  'x-dev-subject',
+  'x-dev-scopes',
+];
+
 export interface ServerOptions {
   config?: EnvConfig;
+  corsAllowedOrigins?: string[];
   dbInstance?: DatabaseInstance;
   context?: ApplicationContext;
   repositories?: ApiRepositories;
@@ -94,11 +108,26 @@ export async function buildServer(options?: ServerOptions): Promise<FastifyInsta
   app.setValidatorCompiler(validatorCompiler);
   app.setSerializerCompiler(serializerCompiler);
 
-  // 2. Register CORS plugin
+  // 2. Resolve Allowed CORS Origins & Register CORS Plugin
+  const allowedOrigins =
+    options?.corsAllowedOrigins ??
+    (config.INFLOURA_CORS_ALLOWED_ORIGINS
+      ? resolveAllowedCorsOrigins(config.INFLOURA_CORS_ALLOWED_ORIGINS, config.NODE_ENV)
+      : config.NODE_ENV === 'production'
+      ? ['https://infloura-staging.onrender.com']
+      : [...DEFAULT_DEVELOPMENT_ORIGINS]);
+
+  const allowedHeaders =
+    config.NODE_ENV === 'production'
+      ? PRODUCTION_ALLOWED_HEADERS
+      : DEVELOPMENT_ALLOWED_HEADERS;
+
   await app.register(cors, {
-    origin: true,
+    origin: allowedOrigins,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    credentials: true,
+    allowedHeaders,
+    credentials: false,
+    strictPreflight: true,
   });
 
   // 3. Register Centralized Error Handler
