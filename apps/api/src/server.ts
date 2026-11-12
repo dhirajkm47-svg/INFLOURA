@@ -14,7 +14,7 @@ import {
   createApplicationContext,
   type ApplicationContext,
 } from '@infloura/tools';
-import { loadConfig, type EnvConfig } from './config/index.js';
+import { loadConfig, type EnvConfig, resolveAllowedOrigins } from './config/index.js';
 import type { ApiRepositories } from './plugins/container.js';
 import { errorHandler } from './plugins/error-handler.js';
 import {
@@ -40,6 +40,7 @@ export interface ServerOptions {
   contentDraftOptions?: ContentDraftRoutesOptions | undefined;
   managedMediaDir?: string | undefined;
   webStaticDir?: string | false | undefined;
+  corsOrigins?: string[] | undefined;
 }
 
 /**
@@ -94,11 +95,36 @@ export async function buildServer(options?: ServerOptions): Promise<FastifyInsta
   app.setValidatorCompiler(validatorCompiler);
   app.setSerializerCompiler(serializerCompiler);
 
-  // 2. Register CORS plugin
+  // 2. Register CORS plugin with strict origin allowlist
+  const allowedOrigins = resolveAllowedOrigins(config, options?.corsOrigins);
+
   await app.register(cors, {
-    origin: true,
+    origin: (origin, callback) => {
+      // 1. Missing Origin header: same-origin navigation, curl, worker, or direct server calls
+      if (!origin) {
+        return callback(null, true);
+      }
+
+      // 2. Strict allowlist match
+      if (allowedOrigins.includes(origin)) {
+        return callback(null, true);
+      }
+
+      // 3. Reject untrusted origin: omits Access-Control-Allow-Origin, denies preflights
+      return callback(null, false);
+    },
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowedHeaders: [
+      'Content-Type',
+      'Authorization',
+      'x-api-key',
+      'x-correlation-id',
+      'x-media-ticket',
+      'x-dev-subject',
+      'x-dev-scopes',
+    ],
     credentials: true,
+    maxAge: 86400,
   });
 
   // 3. Register Centralized Error Handler
