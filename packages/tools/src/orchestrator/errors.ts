@@ -9,26 +9,15 @@ export class OrchestratorDomainError extends Error {
   }
 }
 
-export class InvalidCycleStateTransitionError extends OrchestratorDomainError {
-  constructor(message: string) {
-    super(message);
-    this.name = 'InvalidCycleStateTransitionError';
-  }
-}
-
-export class CycleNotFoundError extends OrchestratorDomainError {
-  constructor(message: string) {
-    super(message);
-    this.name = 'CycleNotFoundError';
-  }
-}
-
-export class StageNotFoundError extends OrchestratorDomainError {
-  constructor(message: string) {
-    super(message);
-    this.name = 'StageNotFoundError';
-  }
-}
+export {
+  CycleRepositoryError,
+  CycleNotFoundError,
+  StageNotFoundError,
+  InvalidCycleStateTransitionError,
+  CycleStreamEpochMismatchError,
+  CycleStateMutationFencedError,
+  StageMutationFencedError,
+} from '@infloura/database';
 
 export class CycleLockedError extends OrchestratorDomainError {
   constructor(message: string) {
@@ -59,5 +48,12 @@ export class CorruptedStageCheckpointError extends OrchestratorDomainError {
   constructor(message: string) {
     super(message);
     this.name = 'CorruptedStageCheckpointError';
+  }
+}
+
+export class CycleExecutionAbortedError extends OrchestratorDomainError {
+  constructor(message: string = 'Cycle execution was aborted by cancellation signal') {
+    super(message);
+    this.name = 'CycleExecutionAbortedError';
   }
 }
