@@ -17,6 +17,7 @@ import {
   SqliteOptimizationRepository,
   SqliteAttributionRepository,
   SqliteTelemetryObservationRepository,
+  SqliteKnowledgeVaultRepository,
 } from '@infloura/database';
 import type {
   ICycleRepository,
@@ -29,7 +30,9 @@ import type {
   IScheduleRepository,
   IWorkerHeartbeatRepository,
   ITelemetryObservationRepository,
+  IKnowledgeVaultRepository,
 } from '@infloura/database';
+import { KnowledgeVaultService } from './knowledge-vault/service.js';
 
 import {
   InMemoryMeasurementRepository,
@@ -122,6 +125,8 @@ export interface ApplicationContextOptions {
   heartbeatService?: WorkerHeartbeatService | undefined;
   instaFlowClient?: IInstaFlowClient | undefined;
   memoryPublisher?: IMemoryPublisher | undefined;
+  knowledgeVaultRepo?: IKnowledgeVaultRepository | undefined;
+  knowledgeVaultService?: KnowledgeVaultService | undefined;
 }
 
 export interface ApplicationRepositories {
@@ -142,6 +147,7 @@ export interface ApplicationRepositories {
   attributions: IAttributionRepository;
   policies: IOptimizationRepository;
   observations: ITelemetryObservationRepository;
+  knowledgeVault?: IKnowledgeVaultRepository | undefined;
 }
 
 export interface ApplicationContext {
@@ -164,6 +170,7 @@ export interface ApplicationContext {
   opportunityEngine: MarketingOpportunityEngine;
   contentStrategyEngine: ContentStrategyEngine;
   instaFlowClient: IInstaFlowClient;
+  knowledgeVaultService?: KnowledgeVaultService | undefined;
   repositories: ApplicationRepositories;
 }
 
@@ -194,6 +201,12 @@ export function createApplicationContext(options?: ApplicationContextOptions): A
   const attributionRepo = options?.attributionRepo ?? (db ? new SqliteAttributionRepository(db.db) : new InMemoryAttributionRepository());
   const policyRepo = options?.policyRepo ?? (db ? new SqliteOptimizationRepository(db.db) : new InMemoryOptimizationRepository());
   const observationRepo = options?.observationRepo ?? (db ? new SqliteTelemetryObservationRepository(db) : ({} as ITelemetryObservationRepository));
+  const knowledgeVaultRepo =
+    options?.knowledgeVaultRepo ??
+    (db?.sqlite ? new SqliteKnowledgeVaultRepository(db.sqlite) : undefined);
+  const knowledgeVaultService =
+    options?.knowledgeVaultService ??
+    (knowledgeVaultRepo ? new KnowledgeVaultService(knowledgeVaultRepo) : undefined);
 
   const repositories: ApplicationRepositories = {
     cycles: cycleRepo,
@@ -213,6 +226,7 @@ export function createApplicationContext(options?: ApplicationContextOptions): A
     attributions: attributionRepo,
     policies: policyRepo,
     observations: observationRepo,
+    knowledgeVault: knowledgeVaultRepo,
   };
 
   // 2. Resolve Domain Engines & Tools
@@ -354,6 +368,7 @@ export function createApplicationContext(options?: ApplicationContextOptions): A
     opportunityEngine,
     contentStrategyEngine,
     instaFlowClient,
+    knowledgeVaultService,
     repositories,
   };
 }

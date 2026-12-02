@@ -14,3 +14,4 @@ export * from './orchestrator.js';
 export * from './schedule.js';
 export * from './auth.js';
 export * from './media.js';
+export * from './knowledge-vault.js';

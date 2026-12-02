@@ -3,6 +3,7 @@ import path from 'node:path';
 import Database from 'better-sqlite3';
 import { drizzle, type BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import * as schema from './schema/index.js';
+import { migrateStep72KnowledgeVault } from './repositories/knowledge-vault-trigger-validator.js';
 
 export interface DatabaseClientOptions {
   dbPath?: string;
@@ -997,6 +998,7 @@ export function initializeSchema(client: {
 
   migrateStep70();
   migrateStep70Unit5(sqlite);
+  migrateStep72KnowledgeVault(sqlite);
 }
 
 /**

@@ -73,6 +73,9 @@ import { runStep70Unit4MutationFencingTests } from '../packages/database/src/tes
 import { runStep70Unit5MigrationTests } from '../packages/database/src/test-step70-unit5-migration.js';
 import { runStep70Unit5OutboxRepositoryTests } from '../packages/database/src/test-step70-unit5-outbox-repository.js';
 import { runStep70Unit6ConcurrencyTests } from '../packages/tools/src/worker/test-step70-unit6-concurrency.js';
+import { runStep72KnowledgeVaultMigrationTests } from '../packages/database/src/test-step72-knowledge-vault-migration.js';
+import { runStep72KnowledgeVaultRepositoryTests } from '../packages/database/src/test-step72-knowledge-vault-repository.js';
+import { runStep72KnowledgeVaultTests } from '../packages/tools/src/knowledge-vault/test-step72-knowledge-vault.js';
 
 
 
@@ -360,6 +363,30 @@ async function main() {
         return { success: res.success, testsPassed: res.passed, totalTests: res.total };
       },
       defaultCount: 32,
+    },
+    {
+      name: 'Step 72: Knowledge Vault Schema Migration & Trigger Safety',
+      fn: async () => {
+        const res = await runStep72KnowledgeVaultMigrationTests();
+        return { success: res.passed === res.total, testsPassed: res.passed, totalTests: res.total };
+      },
+      defaultCount: 10,
+    },
+    {
+      name: 'Step 72: Knowledge Vault Repository & FTS5 Search',
+      fn: async () => {
+        const res = await runStep72KnowledgeVaultRepositoryTests();
+        return { success: res.passed === res.total, testsPassed: res.passed, totalTests: res.total };
+      },
+      defaultCount: 7,
+    },
+    {
+      name: 'Step 72: Knowledge Vault Service & Snippet Safety',
+      fn: async () => {
+        const res = await runStep72KnowledgeVaultTests();
+        return { success: res.passed === res.total, testsPassed: res.passed, totalTests: res.total };
+      },
+      defaultCount: 7,
     },
   ];
 
