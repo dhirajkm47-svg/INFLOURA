@@ -66,6 +66,13 @@ import { runWorkerDaemonTests } from '../apps/worker/src/test-worker-daemon.js';
 import { runStep64WebConsoleServingTests } from '../apps/api/src/test-step64-web-console-serving.js';
 import { runStep68aRenderDeploymentReconciliationTests } from '../apps/api/src/test-step68a-render-deployment-reconciliation.js';
 import { runStep69CorsSecurityTests } from '../apps/api/src/test-step69-cors-security.js';
+import { runStep70Unit1Tests } from '../packages/database/src/test-step70-unit1-migration.js';
+import { runStep70Unit2Tests } from '../packages/tools/src/execution/test-step70-unit2-process-lease.js';
+import { runStep70Unit3ScopeLockTests } from '../packages/database/src/test-step70-unit3-scope-lock.js';
+import { runStep70Unit4MutationFencingTests } from '../packages/database/src/test-step70-unit4-mutation-fencing.js';
+import { runStep70Unit5MigrationTests } from '../packages/database/src/test-step70-unit5-migration.js';
+import { runStep70Unit5OutboxRepositoryTests } from '../packages/database/src/test-step70-unit5-outbox-repository.js';
+import { runStep70Unit6ConcurrencyTests } from '../packages/tools/src/worker/test-step70-unit6-concurrency.js';
 
 
 
@@ -303,6 +310,56 @@ async function main() {
       name: 'CORS Security Policy & Fail-Closed Origin Enforcement (Step 69 CORS)',
       fn: runStep69CorsSecurityTests,
       defaultCount: 24,
+    },
+    {
+      name: 'Worker Lease & Scope Lock Schema Migration (Step 70 Unit 1)',
+      fn: async () => {
+        const res = await runStep70Unit1Tests();
+        return { success: res.passed === res.total, testsPassed: res.passed, totalTests: res.total };
+      },
+      defaultCount: 6,
+    },
+    {
+      name: 'Database Process Lease Hardening (Step 70 Unit 2)',
+      fn: async () => {
+        const res = await runStep70Unit2Tests();
+        return { success: res.passed === res.total, testsPassed: res.passed, totalTests: res.total };
+      },
+      defaultCount: 10,
+    },
+    {
+      name: 'Scope Lock Lifecycle & Takeover Alignment (Step 70 Unit 3)',
+      fn: runStep70Unit3ScopeLockTests,
+      defaultCount: 11,
+    },
+    {
+      name: 'Cycle & Stage Mutation Fencing Enforcement (Step 70 Unit 4)',
+      fn: runStep70Unit4MutationFencingTests,
+      defaultCount: 11,
+    },
+    {
+      name: 'Outbox Schema Evolution & Migration Safety (Step 70 Unit 5.1)',
+      fn: async () => {
+        const res = await runStep70Unit5MigrationTests();
+        return { success: res.passed === res.total, testsPassed: res.passed, totalTests: res.total };
+      },
+      defaultCount: 8,
+    },
+    {
+      name: 'Outbox Repository Claim & Mutation Hardening (Step 70 Unit 5.2)',
+      fn: async () => {
+        const res = await runStep70Unit5OutboxRepositoryTests();
+        return { success: res.passed === res.total, testsPassed: res.passed, totalTests: res.total };
+      },
+      defaultCount: 33,
+    },
+    {
+      name: 'Marketing Cycle Concurrency & Takeover Alignment (Step 70 Unit 6)',
+      fn: async () => {
+        const res = await runStep70Unit6ConcurrencyTests();
+        return { success: res.success, testsPassed: res.passed, totalTests: res.total };
+      },
+      defaultCount: 32,
     },
   ];
 

@@ -77,6 +77,7 @@ import { MarketingOrchestrator } from './orchestrator/marketing-orchestrator.js'
 import { IntervalScheduler } from './scheduler/scheduler.js';
 import { MarketingCycleWorker } from './worker/marketing-worker.js';
 import { WorkerHeartbeatService } from './worker/heartbeat-service.js';
+import { DatabaseProcessLeaseManager } from './execution/process-lease.js';
 
 import type { IInstaFlowClient } from './instaflow/provider.interface.js';
 import { createInstaFlowClient } from './instaflow/provider-factory.js';
@@ -84,6 +85,7 @@ import { loadInstaFlowConfig } from './instaflow/config.js';
 
 export interface ApplicationContextOptions {
   dbInstance?: DatabaseInstance | undefined;
+  processLeaseManager?: DatabaseProcessLeaseManager | undefined;
   cycleRepo?: ICycleRepository | undefined;
   approvalRepo?: IApprovalRepository | undefined;
   outboxRepo?: IOutboxRepository | undefined;
@@ -305,9 +307,21 @@ export function createApplicationContext(options?: ApplicationContextOptions): A
   });
 
   // 4. Resolve Scheduler & Workers
+  if (options?.processLeaseManager) {
+    orchestrator.setProcessLeaseManager(options.processLeaseManager);
+  }
+
   const scheduler = options?.scheduler ?? new IntervalScheduler(scheduleRepo, orchestrator);
   const heartbeatService = options?.heartbeatService ?? new WorkerHeartbeatService(heartbeatRepo);
-  const cycleWorker = options?.cycleWorker ?? new MarketingCycleWorker(cycleRepo, orchestrator, heartbeatService);
+  const cycleWorker =
+    options?.cycleWorker ??
+    new MarketingCycleWorker(cycleRepo, orchestrator, heartbeatService, {
+      processLeaseManager: options?.processLeaseManager,
+    });
+
+  if (options?.processLeaseManager) {
+    cycleWorker.setProcessLeaseManager(options.processLeaseManager);
+  }
 
   heartbeatService.registerComponent('cycleWorker', {
     name: 'cycleWorker',

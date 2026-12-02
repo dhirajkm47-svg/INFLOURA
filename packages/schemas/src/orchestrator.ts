@@ -135,6 +135,7 @@ export const MarketingCycleSchema = z.object({
   pausedAt: IsoDateTimeSchema.nullable().default(null),
   failureReason: z.string().nullable().default(null),
   retryCount: z.number().int().nonnegative().default(0),
+  streamEpoch: z.number().int().positive().optional(),
   metadata: z.record(z.unknown()).default({}),
 });
 export type MarketingCycle = z.infer<typeof MarketingCycleSchema>;
@@ -187,6 +188,10 @@ export type CycleEvent = z.infer<typeof CycleEventSchema>;
 export const CycleLockSchema = z.object({
   lockKey: z.string().min(1),
   cycleId: IdSchema,
+  ownerInstanceId: z.string().optional(),
+  ownerProcessEpoch: z.number().int().optional(),
+  lockEpoch: z.number().int().optional(),
+  isHeld: z.boolean().optional(),
   acquiredAt: IsoDateTimeSchema,
   expiresAt: IsoDateTimeSchema,
 });

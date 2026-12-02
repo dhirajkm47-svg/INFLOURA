@@ -11,6 +11,7 @@ export const workerProcessLeases = sqliteTable(
     ownerInstanceId: text('owner_instance_id').notNull(),
     processId: integer('process_id').notNull(),
     hostname: text('hostname').notNull(),
+    leaseEpoch: integer('lease_epoch').notNull().default(1),
     leaseExpiresAt: text('lease_expires_at').notNull(),
     createdAt: text('created_at').notNull(),
     updatedAt: text('updated_at').notNull(),

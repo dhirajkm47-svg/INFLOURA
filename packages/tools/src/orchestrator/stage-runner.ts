@@ -4,9 +4,16 @@ import type {
   MarketingCycle,
   PerformanceEvaluation,
 } from '@infloura/schemas';
-import type { StageExecutionResult, StartCycleInput } from './types.js';
+import type { StageExecutionResult, StageExecutionOptions } from './types.js';
 import type { ICycleRepository } from './repository.interface.js';
-import { CorruptedStageCheckpointError, StageExecutionError } from './errors.js';
+import { CorruptedStageCheckpointError, StageExecutionError, CycleExecutionAbortedError } from './errors.js';
+import {
+  computeCanonicalScopeLockKey,
+  CycleStateMutationFencedError,
+  CycleStreamEpochMismatchError,
+  StageMutationFencedError,
+  type WorkerFencingContext,
+} from '@infloura/database';
 import { CycleStateMachine } from './state-machine.js';
 
 // Domain Imports
@@ -78,36 +85,99 @@ export interface StageRunnerDependencies {
 export class StageRunner {
   constructor(private readonly deps: StageRunnerDependencies) {}
 
+  private resolveWorkerFencing(cycle: MarketingCycle, options?: StageExecutionOptions): WorkerFencingContext {
+    if (options?.workerFencing) {
+      return options.workerFencing;
+    }
+
+    const fencing = options?.fencingContext;
+    if (!fencing) {
+      throw new StageMutationFencedError(
+        'Worker execution invariant violation: Stage execution requires a valid fencingContext.'
+      );
+    }
+
+    const expectedLockEpoch = options?.expectedLockEpoch ?? fencing.expectedLockEpoch ?? fencing.lockEpoch;
+
+    if (
+      !fencing.instanceId ||
+      typeof fencing.processEpoch !== 'number' ||
+      fencing.processEpoch < 1 ||
+      typeof expectedLockEpoch !== 'number' ||
+      expectedLockEpoch < 1 ||
+      typeof cycle.streamEpoch !== 'number' ||
+      cycle.streamEpoch < 1
+    ) {
+      throw new StageMutationFencedError(
+        `Worker execution invariant violation: Incomplete fencing credentials for cycle "${cycle.id}".`
+      );
+    }
+
+    const resolvedLockKey =
+      fencing.lockKey && fencing.lockKey.trim().length > 0
+        ? fencing.lockKey.trim()
+        : computeCanonicalScopeLockKey(cycle.scope);
+
+    return {
+      cycleId: cycle.id,
+      lockKey: resolvedLockKey,
+      ownerInstanceId: fencing.instanceId,
+      processEpoch: fencing.processEpoch,
+      expectedLockEpoch,
+      expectedStreamEpoch: cycle.streamEpoch,
+      daemonRole: fencing.daemonRole || 'EXECUTION_WORKER',
+    };
+  }
+
   public async executeStage(
     cycle: MarketingCycle,
     stage: CycleStage,
-    options?: StartCycleInput
+    options?: StageExecutionOptions
   ): Promise<StageExecutionResult> {
+    if (options?.abortSignal?.aborted) {
+      throw new CycleExecutionAbortedError(
+        `Stage execution aborted before starting "${stage.stageType}".`
+      );
+    }
+
     const nextStage = CycleStateMachine.getNextStage(stage.stageType);
+
+    let result: StageExecutionResult;
 
     switch (stage.stageType) {
       case 'RESEARCH':
-        return this.runResearchStage(cycle, nextStage);
+        result = await this.runResearchStage(cycle, nextStage);
+        break;
       case 'TREND_ANALYSIS':
-        return this.runTrendAnalysisStage(cycle, nextStage);
+        result = await this.runTrendAnalysisStage(cycle, nextStage);
+        break;
       case 'OPPORTUNITY_ANALYSIS':
-        return this.runOpportunityAnalysisStage(cycle, nextStage);
+        result = await this.runOpportunityAnalysisStage(cycle, nextStage);
+        break;
       case 'CONTENT_STRATEGY':
-        return this.runContentStrategyStage(cycle, nextStage);
+        result = await this.runContentStrategyStage(cycle, nextStage);
+        break;
       case 'CONTENT_GENERATION':
-        return this.runContentGenerationStage(cycle, nextStage);
+        result = await this.runContentGenerationStage(cycle, nextStage);
+        break;
       case 'VALIDATION':
-        return this.runValidationStage(cycle, nextStage);
+        result = await this.runValidationStage(cycle, nextStage);
+        break;
       case 'HUMAN_APPROVAL':
-        return this.runHumanApprovalStage(cycle, nextStage, options);
+        result = await this.runHumanApprovalStage(cycle, nextStage, options);
+        break;
       case 'EXECUTION':
-        return this.runExecutionStage(cycle, nextStage);
+        result = await this.runExecutionStage(cycle, nextStage, options);
+        break;
       case 'MEASUREMENT':
-        return this.runMeasurementStage(cycle, nextStage);
+        result = await this.runMeasurementStage(cycle, nextStage, options);
+        break;
       case 'LEARNING':
-        return this.runLearningStage(cycle, nextStage);
+        result = await this.runLearningStage(cycle, nextStage, options);
+        break;
       case 'OPTIMIZATION':
-        return this.runOptimizationStage(nextStage);
+        result = await this.runOptimizationStage(nextStage);
+        break;
       default:
         throw new StageExecutionError(
           `Unknown stage type: "${stage.stageType}"`,
@@ -115,6 +185,14 @@ export class StageRunner {
           false
         );
     }
+
+    if (options?.abortSignal?.aborted) {
+      throw new CycleExecutionAbortedError(
+        `Stage execution aborted after executing "${stage.stageType}".`
+      );
+    }
+
+    return result;
   }
 
   // ----------------------------------------------------
@@ -568,8 +646,17 @@ export class StageRunner {
   private async runHumanApprovalStage(
     cycle: MarketingCycle,
     nextStage: CycleStageType | null,
-    options?: StartCycleInput
+    options?: StageExecutionOptions
   ): Promise<StageExecutionResult> {
+    if (options?.abortSignal?.aborted) {
+      throw new CycleExecutionAbortedError('Aborted before executing HUMAN_APPROVAL stage');
+    }
+
+    const workerFencing =
+      options?.fencingContext || options?.workerFencing
+        ? this.resolveWorkerFencing(cycle, options)
+        : undefined;
+
     const stage5 = await this.deps.cycleRepo.getStageByType(cycle.id, 'CONTENT_GENERATION');
     const generatedContent = stage5?.outputReferences?.generatedContent as any;
     const draftId = cycle.generatedContentDraftIds[0] || generatedContent?.id || 'draft_default_001';
@@ -620,34 +707,55 @@ export class StageRunner {
         try {
           const existingDraft = await this.deps.draftsRepo.getById(draftId);
           if (!existingDraft) {
-            await this.deps.draftsRepo.create({
-              id: draftId,
-              platform: 'INSTAGRAM',
-              format: 'POST',
-              status: 'PENDING_APPROVAL',
-              hook: { hookText: canonicalPayload.hookText || 'Hook' },
-              body: canonicalPayload.primaryBody || 'Body',
-              callToAction: canonicalPayload.callToActionText || 'CTA',
-              hashtags: [],
-              visualSuggestions: [],
-              payloadHash: canonicalHash,
-            });
+            if (options?.abortSignal?.aborted) {
+              throw new CycleExecutionAbortedError('Aborted before creating content draft in HUMAN_APPROVAL');
+            }
+            await this.deps.draftsRepo.create(
+              {
+                id: draftId,
+                platform: 'INSTAGRAM',
+                format: 'POST',
+                status: 'PENDING_APPROVAL',
+                hook: { hookText: canonicalPayload.hookText || 'Hook' },
+                body: canonicalPayload.primaryBody || 'Body',
+                callToAction: canonicalPayload.callToActionText || 'CTA',
+                hashtags: [],
+                visualSuggestions: [],
+                payloadHash: canonicalHash,
+              },
+              workerFencing,
+              options?.testHooks
+            );
           }
-        } catch {
+        } catch (err) {
+          if (err instanceof StageMutationFencedError || err instanceof CycleExecutionAbortedError) {
+            throw err;
+          }
           // Ignore if draft already exists
         }
       }
 
-      approvalReq = await this.deps.approvalRepo.create({
-        draftId,
-        actionType: 'PUBLISH_SOCIAL_POST',
-        payload: canonicalPayload,
-        payloadHash: canonicalHash,
-        status: 'PENDING',
-      });
+      if (options?.abortSignal?.aborted) {
+        throw new CycleExecutionAbortedError('Aborted before creating approval request in HUMAN_APPROVAL');
+      }
+
+      approvalReq = await this.deps.approvalRepo.create(
+        {
+          draftId,
+          actionType: 'PUBLISH_SOCIAL_POST',
+          payload: canonicalPayload,
+          payloadHash: canonicalHash,
+          status: 'PENDING',
+        },
+        workerFencing,
+        options?.testHooks
+      );
     }
 
     if (options?.mockSimulations?.autoApproveHumanReview && approvalReq.status === 'PENDING') {
+      if (options?.abortSignal?.aborted) {
+        throw new CycleExecutionAbortedError('Aborted before submitting automated simulation approval');
+      }
       approvalReq = await this.deps.approvalService.submitDecision(
         {
           approvalId: approvalReq.id,
@@ -655,6 +763,8 @@ export class StageRunner {
           reviewerId: 'human_operator_reviewer',
           expectedPayloadHash: approvalReq.payloadHash,
           feedback: 'Auto-approved in simulation',
+          workerFencing,
+          testHooks: options?.testHooks,
         },
         {
           subject: 'human_operator_reviewer',
@@ -713,8 +823,18 @@ export class StageRunner {
   // ----------------------------------------------------
   private async runExecutionStage(
     cycle: MarketingCycle,
-    nextStage: CycleStageType | null
+    nextStage: CycleStageType | null,
+    options?: StageExecutionOptions
   ): Promise<StageExecutionResult> {
+    if (options?.abortSignal?.aborted) {
+      throw new CycleExecutionAbortedError('Aborted before executing EXECUTION stage');
+    }
+
+    const workerFencing =
+      options?.fencingContext || options?.workerFencing
+        ? this.resolveWorkerFencing(cycle, options)
+        : undefined;
+
     const approvalId = cycle.approvalRequestIds[0];
     const draftId = cycle.generatedContentDraftIds[0] || 'draft_default_001';
 
@@ -735,6 +855,10 @@ export class StageRunner {
       );
     }
 
+    if (options?.abortSignal?.aborted) {
+      throw new CycleExecutionAbortedError('Aborted before enqueueing action in EXECUTION stage');
+    }
+
     const outboxResult = await this.deps.executionGateway.enqueueAction({
       actionType: 'PUBLISH_SOCIAL_POST',
       approvalId: approval.id,
@@ -743,6 +867,8 @@ export class StageRunner {
       channel: (cycle.scope.channel as any) || 'INSTAGRAM',
       correlationId: cycle.correlationId,
       cycleId: cycle.id,
+      workerFencing,
+      testHooks: options?.testHooks,
     });
 
     return {
@@ -760,8 +886,17 @@ export class StageRunner {
   // ----------------------------------------------------
   private async runMeasurementStage(
     cycle: MarketingCycle,
-    nextStage: CycleStageType | null
+    nextStage: CycleStageType | null,
+    options?: StageExecutionOptions
   ): Promise<StageExecutionResult> {
+    if (options?.abortSignal?.aborted) {
+      throw new CycleExecutionAbortedError('Stage execution aborted before MEASUREMENT mutations.');
+    }
+    const workerFencing =
+      options?.fencingContext || options?.workerFencing
+        ? this.resolveWorkerFencing(cycle, options)
+        : undefined;
+
     const draftId = cycle.generatedContentDraftIds[0] || 'draft_default_001';
     const actionId = cycle.outboxMessageIds[0] || 'act_default_001';
     const windowStart = new Date(Date.now() - 86400000).toISOString();
@@ -885,7 +1020,15 @@ export class StageRunner {
           });
         }
 
-        await this.deps.telemetryObservationRepo.scheduleCheckpoints(schedulesToCreate);
+        if (options?.abortSignal?.aborted) {
+          throw new CycleExecutionAbortedError('Stage execution aborted before scheduling telemetry checkpoints.');
+        }
+
+        await this.deps.telemetryObservationRepo.scheduleCheckpoints(
+          schedulesToCreate,
+          workerFencing,
+          options?.testHooks
+        );
         schedules = await this.deps.telemetryObservationRepo.listSchedulesForAction(actionId);
       }
 
@@ -1022,6 +1165,10 @@ export class StageRunner {
     }
 
     // 4. Honest mock/simulation fallback when neither observer repo nor client is wired
+    if (options?.abortSignal?.aborted) {
+      throw new CycleExecutionAbortedError('Stage execution aborted before recording mock telemetry observation.');
+    }
+
     const obs = await this.deps.measurementRepo.recordObservation({
       actionId,
       channel: (cycle.scope.channel as any) || 'INSTAGRAM',
@@ -1042,7 +1189,7 @@ export class StageRunner {
         observationPeriodStart: windowStart,
         observationPeriodEnd: windowEnd,
       },
-    });
+    }, workerFencing, options?.testHooks);
 
     return {
       stageType: 'MEASUREMENT',
@@ -1059,20 +1206,49 @@ export class StageRunner {
   // ----------------------------------------------------
   private async runLearningStage(
     cycle: MarketingCycle,
-    nextStage: CycleStageType | null
+    nextStage: CycleStageType | null,
+    options?: StageExecutionOptions
   ): Promise<StageExecutionResult> {
+    if (options?.abortSignal?.aborted) {
+      throw new CycleExecutionAbortedError('Stage execution aborted before LEARNING stage.');
+    }
+    const workerFencing =
+      options?.fencingContext || options?.workerFencing
+        ? this.resolveWorkerFencing(cycle, options)
+        : undefined;
+
     const draftId = cycle.generatedContentDraftIds[0] || 'draft_default_001';
     const actionId = cycle.outboxMessageIds[0] || 'act_default_001';
 
     let evaluation: PerformanceEvaluation;
     try {
+      if (options?.abortSignal?.aborted) {
+        throw new CycleExecutionAbortedError('Stage execution aborted before evaluateAction.');
+      }
       evaluation = await this.deps.performanceEvaluator.evaluateAction({
         actionId,
         contentId: draftId,
         channel: cycle.scope.channel || 'INSTAGRAM',
         funnelStage: 'BOFU_CONVERSION',
+        workerFencing,
+        testHooks: options?.testHooks,
       });
-    } catch {
+    } catch (evalErr: unknown) {
+      if (
+        evalErr instanceof CycleExecutionAbortedError ||
+        evalErr instanceof StageMutationFencedError ||
+        evalErr instanceof CycleStateMutationFencedError ||
+        evalErr instanceof CycleStreamEpochMismatchError ||
+        (evalErr as any)?.name === 'CycleExecutionAbortedError' ||
+        (evalErr as any)?.name === 'StageMutationFencedError' ||
+        (evalErr as any)?.name === 'CycleStateMutationFencedError' ||
+        (evalErr as any)?.name === 'CycleStreamEpochMismatchError'
+      ) {
+        throw evalErr;
+      }
+      if (options?.abortSignal?.aborted) {
+        throw new CycleExecutionAbortedError('Stage execution aborted before fallback saveEvaluation.');
+      }
       // Fallback baseline evaluation if no prior baseline was matched
       evaluation = await this.deps.evaluationRepo.saveEvaluation({
         actionId,
@@ -1086,7 +1262,7 @@ export class StageRunner {
         performanceGrade: 'STRONG_OUTPERFORMER',
         evidenceStrength: 'STRONG',
         supportingObservationIds: cycle.observationIds,
-      });
+      }, workerFencing, options?.testHooks);
     }
 
     const learning = await this.deps.learningEngine.extractLearning({

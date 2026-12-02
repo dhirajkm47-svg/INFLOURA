@@ -126,6 +126,9 @@ export async function createStandaloneWorker(
     },
   });
 
+  context.cycleWorker.setProcessLeaseManager(processLeaseManager);
+  context.orchestrator.setProcessLeaseManager(processLeaseManager);
+
   const outboxWorker = new ExecutionWorker(
     context.repositories.outbox,
     adapterRegistry,

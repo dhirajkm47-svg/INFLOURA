@@ -515,7 +515,7 @@ export async function runOrchestratorTests(): Promise<{
   if (!stage1_26) {
     throw new Error('Test 26 Setup Failed: Stage 1 checkpoint not found');
   }
-  await h26.cycleRepo.updateStage(stage1_26.id, {
+  await h26.cycleRepo.maintenanceUpdateStageUnfenced!(stage1_26.id, {
     outputReferences: {
       researchResult: { evidence: [] }, // Corrupted: empty evidence array
     },
@@ -623,7 +623,7 @@ export async function runOrchestratorTests(): Promise<{
 
   // Corrupt Stage 2 output references
   const stage2_32 = await h32.cycleRepo.getStageByType(cycle32.id, 'TREND_ANALYSIS');
-  await h32.cycleRepo.updateStage(stage2_32!.id, {
+  await h32.cycleRepo.maintenanceUpdateStageUnfenced!(stage2_32!.id, {
     outputReferences: {
       trendSignals: [], // Corrupted: empty trendSignals array
     },
@@ -651,7 +651,7 @@ export async function runOrchestratorTests(): Promise<{
 
   // Corrupt Stage 3 output
   const stage3_33 = await h33.cycleRepo.getStageByType(cycle33.id, 'OPPORTUNITY_ANALYSIS');
-  await h33.cycleRepo.updateStage(stage3_33!.id, {
+  await h33.cycleRepo.maintenanceUpdateStageUnfenced!(stage3_33!.id, {
     outputReferences: {
       opportunities: [], // Corrupted: empty opportunities
     },
@@ -679,7 +679,7 @@ export async function runOrchestratorTests(): Promise<{
 
   // Corrupt Stage 4 output
   const stage4_34 = await h34.cycleRepo.getStageByType(cycle34.id, 'CONTENT_STRATEGY');
-  await h34.cycleRepo.updateStage(stage4_34!.id, {
+  await h34.cycleRepo.maintenanceUpdateStageUnfenced!(stage4_34!.id, {
     outputReferences: {
       strategies: [], // Corrupted: empty strategies
     },
@@ -732,7 +732,7 @@ export async function runOrchestratorTests(): Promise<{
 
   const stage4_36 = await h36.cycleRepo.getStageByType(cycle36.id, 'CONTENT_STRATEGY');
   const validStrat36 = (stage4_36!.outputReferences!.strategies as any[])[0];
-  await h36.cycleRepo.updateStage(stage4_36!.id, {
+  await h36.cycleRepo.maintenanceUpdateStageUnfenced!(stage4_36!.id, {
     outputReferences: {
       strategies: [{ ...validStrat36, status: 'MONITOR_ONLY' }],
       strategyPlanId: null,
@@ -761,7 +761,7 @@ export async function runOrchestratorTests(): Promise<{
 
   const stage4_37 = await h37.cycleRepo.getStageByType(cycle37.id, 'CONTENT_STRATEGY');
   const validStrat37 = (stage4_37!.outputReferences!.strategies as any[])[0];
-  await h37.cycleRepo.updateStage(stage4_37!.id, {
+  await h37.cycleRepo.maintenanceUpdateStageUnfenced!(stage4_37!.id, {
     outputReferences: {
       strategies: [validStrat37, null],
       strategyPlanId: validStrat37.id,
@@ -789,7 +789,7 @@ export async function runOrchestratorTests(): Promise<{
   await h38.orchestrator.resumeCycle({ cycleId: cycle38.id, executionMode: 'STEP_BY_STEP' }); // Stage 4
 
   const stage3_38 = await h38.cycleRepo.getStageByType(cycle38.id, 'OPPORTUNITY_ANALYSIS');
-  await h38.cycleRepo.updateStage(stage3_38!.id, {
+  await h38.cycleRepo.maintenanceUpdateStageUnfenced!(stage3_38!.id, {
     status: 'RUNNING',
   });
 
@@ -815,7 +815,7 @@ export async function runOrchestratorTests(): Promise<{
 
   const stage3_39 = await h39.cycleRepo.getStageByType(cycle39.id, 'OPPORTUNITY_ANALYSIS');
   const opps39 = stage3_39!.outputReferences!.opportunities as any[];
-  await h39.cycleRepo.updateStage(stage3_39!.id, {
+  await h39.cycleRepo.maintenanceUpdateStageUnfenced!(stage3_39!.id, {
     outputReferences: {
       opportunities: [{ ...opps39[0], risk: 'HIGH', warnings: ['Sensitive crisis topic restriction'] }],
     },
@@ -843,7 +843,7 @@ export async function runOrchestratorTests(): Promise<{
 
   const stage3_40 = await h40.cycleRepo.getStageByType(cycle40.id, 'OPPORTUNITY_ANALYSIS');
   const opps40 = stage3_40!.outputReferences!.opportunities as any[];
-  await h40.cycleRepo.updateStage(stage3_40!.id, {
+  await h40.cycleRepo.maintenanceUpdateStageUnfenced!(stage3_40!.id, {
     outputReferences: {
       opportunities: [{ ...opps40[0], lifecycle: 'QUALIFIED' }],
     },
@@ -873,7 +873,7 @@ export async function runOrchestratorTests(): Promise<{
   const origStrat41 = (stage4_41!.outputReferences!.strategies as any[])[0];
   const monitorStrat41 = { ...origStrat41, id: 'strat_monitor_041', status: 'MONITOR_ONLY' };
   const approvedStrat41 = { ...origStrat41, id: 'strat_approved_041', status: 'APPROVED_FOR_DRAFTING' };
-  await h41.cycleRepo.updateStage(stage4_41!.id, {
+  await h41.cycleRepo.maintenanceUpdateStageUnfenced!(stage4_41!.id, {
     outputReferences: {
       strategies: [monitorStrat41, approvedStrat41],
       strategyPlanId: approvedStrat41.id,
@@ -983,7 +983,7 @@ export async function runOrchestratorTests(): Promise<{
     executionMode: 'STEP_BY_STEP',
   });
   // Simulate pre-existing stale strategyPlanId on the parent cycle
-  await h45.cycleRepo.updateCycleState(cycle45.id, cycle45.state, {
+  await h45.cycleRepo.maintenanceUpdateCycleStateUnfenced!(cycle45.id, cycle45.state, {
     strategyPlanId: 'strat_stale_pre_existing_id',
   });
 
@@ -1017,7 +1017,7 @@ export async function runOrchestratorTests(): Promise<{
 
   const stage3_46 = await h46.cycleRepo.getStageByType(cycle46.id, 'OPPORTUNITY_ANALYSIS');
   const validOpp46 = (stage3_46!.outputReferences!.opportunities as any[])[0];
-  await h46.cycleRepo.updateStage(stage3_46!.id, {
+  await h46.cycleRepo.maintenanceUpdateStageUnfenced!(stage3_46!.id, {
     outputReferences: {
       opportunities: [validOpp46, null], // Malformed non-object opportunity at index 1
     },

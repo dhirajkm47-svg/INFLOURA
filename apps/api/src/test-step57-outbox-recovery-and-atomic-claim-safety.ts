@@ -739,6 +739,8 @@ export async function runStep57OutboxRecoveryAndAtomicClaimTests(): Promise<Step
           },
         });
       }
+      const pastLease = new Date(Date.now() - 10_000).toISOString();
+      dbInstance.sqlite.prepare('UPDATE instaflow_outbox_events SET lease_expires_at = ? WHERE id = ?').run(pastLease, evB.id);
 
       // Run sweeper tick via claimEligibleEvents
       await repo.claimEligibleEvents({ batchSize: 5 });
@@ -1001,3 +1003,20 @@ export async function runStep57OutboxRecoveryAndAtomicClaimTests(): Promise<Step
     throw err;
   }
 }
+
+// Allow direct execution via tsx
+if (
+  process.argv[1]?.endsWith('test-step57-outbox-recovery-and-atomic-claim-safety.ts') ||
+  process.argv[1]?.endsWith('test-step57-outbox-recovery-and-atomic-claim-safety.js')
+) {
+  runStep57OutboxRecoveryAndAtomicClaimTests()
+    .then((result) => {
+      console.log(`\nStep 57 Test Suite Completed: ${result.testsPassed}/${result.totalTests} passed.`);
+      process.exit(0);
+    })
+    .catch((err) => {
+      console.error('Step 57 Test Suite Failed:', err);
+      process.exit(1);
+    });
+}
+

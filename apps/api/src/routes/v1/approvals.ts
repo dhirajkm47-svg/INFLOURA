@@ -302,9 +302,11 @@ export const approvalRoutes = (
             const waitingCycles = await repos.cycles.listCycles({ state: 'WAITING_FOR_APPROVAL' });
             for (const c of waitingCycles) {
               if (c.approvalRequestIds && c.approvalRequestIds.includes(existing.id)) {
-                await repos.cycles.updateCycleState(c.id, 'RUNNING', {
-                  currentStage: 'EXECUTION',
-                });
+                if (repos.cycles.maintenanceUpdateCycleStateUnfenced) {
+                  await repos.cycles.maintenanceUpdateCycleStateUnfenced(c.id, 'RUNNING', {
+                    currentStage: 'EXECUTION',
+                  });
+                }
                 await repos.cycles.recordEvent({
                   cycleId: c.id,
                   stageType: 'HUMAN_APPROVAL',

@@ -14,7 +14,10 @@ import type {
   ContentDraftFilterOptions,
   AttachMediaAssetOptions,
 } from '../interfaces/content-draft.interface.js';
-import type { InflouraDatabase } from '../client.js';
+import type Database from 'better-sqlite3';
+import type { DatabaseInstance, InflouraDatabase } from '../client.js';
+import type { WorkerFencingContext, WriterTestHooks } from '../interfaces/cycle.interface.js';
+import { assertWorkerFencingValid } from './fencing-assertions.js';
 import * as schema from '../schema/index.js';
 
 export function extractMediaFilename(asset: RenderedMediaAsset | unknown): string | null {
@@ -49,38 +52,94 @@ export function extractMediaFilename(asset: RenderedMediaAsset | unknown): strin
 }
 
 export class SqliteContentDraftRepository implements IContentDraftRepository {
-  constructor(private readonly db: InflouraDatabase) {}
+  private readonly db: InflouraDatabase;
+  private readonly sqlite: Database.Database;
 
-  async create(input: CreateContentDraftInput & { id?: string }): Promise<ContentDraft> {
+  constructor(dbOrInstance: InflouraDatabase | DatabaseInstance) {
+    if ('sqlite' in dbOrInstance && 'db' in dbOrInstance) {
+      this.db = dbOrInstance.db;
+      this.sqlite = dbOrInstance.sqlite;
+    } else {
+      this.db = dbOrInstance as InflouraDatabase;
+      this.sqlite = (dbOrInstance as any).session?.client ?? (dbOrInstance as any).$client;
+    }
+  }
+
+  async create(
+    input: CreateContentDraftInput & { id?: string },
+    workerFencing?: WorkerFencingContext,
+    testHooks?: WriterTestHooks
+  ): Promise<ContentDraft> {
+    if (testHooks?.beforeTransactionEntry) {
+      await testHooks.beforeTransactionEntry();
+    }
+
     const id = input.id || `drf_${crypto.randomUUID()}`;
-    const now = new Date().toISOString();
     const mediaFilename = input.mediaAsset ? extractMediaFilename(input.mediaAsset) : null;
 
-    const newRecord: schema.InsertContentDraftRow = {
-      id,
-      opportunityId: input.opportunityId || null,
-      platform: input.platform,
-      format: input.format,
-      status: input.status,
-      hook: {
-        hookText: input.hook.hookText,
-        hookPattern: input.hook.hookPattern,
-        targetEmotion: input.hook.targetEmotion,
-      },
-      body: input.body,
-      callToAction: input.callToAction || null,
-      hashtags: input.hashtags || [],
-      visualSuggestions: input.visualSuggestions || [],
-      mediaAsset: input.mediaAsset ? (input.mediaAsset as any) : null,
-      mediaFilename,
-      payloadHash: input.payloadHash,
-      createdAt: now,
-      updatedAt: now,
-    };
+    const createTx = this.sqlite.transaction(() => {
+      const now = new Date().toISOString();
 
-    await this.db.insert(schema.contentDrafts).values(newRecord);
+      if (workerFencing) {
+        assertWorkerFencingValid(this.sqlite, workerFencing, now);
+      }
 
-    return this.mapToDomain(newRecord);
+      const newRecord: schema.InsertContentDraftRow = {
+        id,
+        opportunityId: input.opportunityId || null,
+        platform: input.platform,
+        format: input.format,
+        status: input.status,
+        hook: {
+          hookText: input.hook.hookText,
+          hookPattern: input.hook.hookPattern,
+          targetEmotion: input.hook.targetEmotion,
+        },
+        body: input.body,
+        callToAction: input.callToAction || null,
+        hashtags: input.hashtags || [],
+        visualSuggestions: input.visualSuggestions || [],
+        mediaAsset: input.mediaAsset ? (input.mediaAsset as any) : null,
+        mediaFilename,
+        payloadHash: input.payloadHash,
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      const stmt = this.sqlite.prepare(`
+        INSERT INTO content_drafts (
+          id, opportunity_id, platform, format, status, hook, body,
+          call_to_action, hashtags, visual_suggestions, media_asset,
+          media_filename, payload_hash, created_at, updated_at
+        ) VALUES (
+          ?, ?, ?, ?, ?, ?, ?,
+          ?, ?, ?, ?,
+          ?, ?, ?, ?
+        )
+      `);
+
+      stmt.run(
+        newRecord.id,
+        newRecord.opportunityId,
+        newRecord.platform,
+        newRecord.format,
+        newRecord.status,
+        JSON.stringify(newRecord.hook),
+        newRecord.body,
+        newRecord.callToAction,
+        JSON.stringify(newRecord.hashtags),
+        JSON.stringify(newRecord.visualSuggestions),
+        newRecord.mediaAsset ? JSON.stringify(newRecord.mediaAsset) : null,
+        newRecord.mediaFilename,
+        newRecord.payloadHash,
+        now,
+        now
+      );
+
+      return this.mapToDomain(newRecord);
+    });
+
+    return createTx.immediate();
   }
 
   async getById(id: string): Promise<ContentDraft | null> {

@@ -19,4 +19,5 @@ export * from './experiment.repository.js';
 export * from './optimization.repository.js';
 export * from './attribution.repository.js';
 export * from './observer.repository.js';
+export * from './fencing-assertions.js';
 

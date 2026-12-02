@@ -5,6 +5,7 @@ import type {
   ContentPlatform,
   RenderedMediaAsset,
 } from '@infloura/schemas';
+import type { WorkerFencingContext, WriterTestHooks } from './cycle.interface.js';
 
 export interface ContentDraftFilterOptions {
   status?: ContentStatus | undefined;
@@ -20,7 +21,11 @@ export interface AttachMediaAssetOptions {
 }
 
 export interface IContentDraftRepository {
-  create(input: CreateContentDraftInput & { id?: string }): Promise<ContentDraft>;
+  create(
+    input: CreateContentDraftInput & { id?: string },
+    workerFencing?: WorkerFencingContext,
+    testHooks?: WriterTestHooks
+  ): Promise<ContentDraft>;
   getById(id: string): Promise<ContentDraft | null>;
   list(options?: ContentDraftFilterOptions): Promise<ContentDraft[]>;
   updateStatus(id: string, status: ContentStatus): Promise<ContentDraft | null>;

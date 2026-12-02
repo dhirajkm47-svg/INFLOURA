@@ -135,6 +135,9 @@ export async function createUnifiedLauncher(options?: UnifiedLauncherOptions): P
     },
   });
 
+  context.cycleWorker.setProcessLeaseManager(processLeaseManager);
+  context.orchestrator.setProcessLeaseManager(processLeaseManager);
+
   const outboxWorker = new ExecutionWorker(
     context.repositories.outbox,
     adapterRegistry,

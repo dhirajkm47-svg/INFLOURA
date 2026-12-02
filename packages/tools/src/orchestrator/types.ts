@@ -7,18 +7,27 @@ import type {
   MarketingCycle,
   StageStatus,
 } from '@infloura/schemas';
+import type { ScopeLockFencingContext, WorkerFencingContext, WriterTestHooks } from '@infloura/database';
 
 /**
  * Options for starting or resuming a marketing cycle
  */
 export interface StartCycleInput extends CreateMarketingCycleInput {
+  id?: string | undefined;
   maxStageAttempts?: number | undefined;
   executionMode?: 'AUTO_RUN_UNTIL_PAUSE' | 'STEP_BY_STEP' | undefined;
   mockSimulations?: {
     measurementDelayMs?: number | undefined;
     autoApproveHumanReview?: boolean | undefined;
   } | undefined;
+  fencingContext?: ScopeLockFencingContext | undefined;
+  expectedLockEpoch?: number | undefined;
+  abortSignal?: AbortSignal | undefined;
+  workerFencing?: WorkerFencingContext | undefined;
+  testHooks?: WriterTestHooks | undefined;
 }
+
+export interface StageExecutionOptions extends StartCycleInput {}
 
 export interface ResumeCycleInput {
   cycleId: string;
@@ -30,6 +39,11 @@ export interface ResumeCycleInput {
     measurementDelayMs?: number | undefined;
     autoApproveHumanReview?: boolean | undefined;
   } | undefined;
+  fencingContext?: ScopeLockFencingContext | undefined;
+  expectedLockEpoch?: number | undefined;
+  abortSignal?: AbortSignal | undefined;
+  workerFencing?: WorkerFencingContext | undefined;
+  testHooks?: WriterTestHooks | undefined;
 }
 
 export interface PauseCycleInput {
@@ -37,6 +51,8 @@ export interface PauseCycleInput {
   actorType?: 'SYSTEM' | 'AGENT' | 'HUMAN_OPERATOR' | undefined;
   actorId?: string | undefined;
   reason: string;
+  fencingContext?: ScopeLockFencingContext | undefined;
+  expectedLockEpoch?: number | undefined;
 }
 
 export interface CancelCycleInput {
@@ -44,6 +60,8 @@ export interface CancelCycleInput {
   actorType?: 'SYSTEM' | 'AGENT' | 'HUMAN_OPERATOR' | undefined;
   actorId?: string | undefined;
   reason: string;
+  fencingContext?: ScopeLockFencingContext | undefined;
+  expectedLockEpoch?: number | undefined;
 }
 
 export interface RetryStageInput {
@@ -52,6 +70,8 @@ export interface RetryStageInput {
   actorType?: 'SYSTEM' | 'AGENT' | 'HUMAN_OPERATOR' | undefined;
   actorId?: string | undefined;
   reason: string;
+  fencingContext?: ScopeLockFencingContext | undefined;
+  expectedLockEpoch?: number | undefined;
 }
 
 export interface CycleFilterOptions {

@@ -1,4 +1,5 @@
 import type { InstaFlowOutboxEvent } from '@infloura/schemas';
+import type { WorkerFencingContext, WriterTestHooks } from '@infloura/database';
 
 export interface ActionLease {
   ownerId: string;
@@ -44,6 +45,8 @@ export interface EnqueueActionInput {
   actionType: string;
   channel: string;
   correlationId?: string | undefined;
+  workerFencing?: WorkerFencingContext | undefined;
+  testHooks?: WriterTestHooks | undefined;
 }
 
 export interface EnqueueActionResult {
@@ -79,7 +82,7 @@ export interface ExecutionContext {
 export interface NormalizedExecutionResult {
   actionId: string;
   idempotencyKey: string;
-  status: 'COMPLETED' | 'RETRY_SCHEDULED' | 'DEAD_LETTER';
+  status: 'COMPLETED' | 'RETRY_SCHEDULED' | 'DEAD_LETTER' | 'SUPERSEDED_ORPHAN';
   success: boolean;
   isRetryable: boolean;
   errorCategory?: string | undefined;

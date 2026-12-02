@@ -10,6 +10,8 @@ import type {
   CheckpointWindow,
   ObservationScheduleStatus,
 } from '../interfaces/observer.interface.js';
+import type { WorkerFencingContext, WriterTestHooks } from '../interfaces/cycle.interface.js';
+import { assertWorkerFencingValid } from './fencing-assertions.js';
 
 export class SqliteTelemetryObservationRepository implements ITelemetryObservationRepository {
   constructor(private readonly instance: DatabaseInstance) {}
@@ -48,11 +50,15 @@ export class SqliteTelemetryObservationRepository implements ITelemetryObservati
   }
 
   async scheduleCheckpoints(
-    inputs: CreateScheduleInput[]
+    inputs: CreateScheduleInput[],
+    workerFencing?: WorkerFencingContext,
+    testHooks?: WriterTestHooks
   ): Promise<TelemetryObservationSchedule[]> {
-    const now = new Date().toISOString();
-    const created: TelemetryObservationSchedule[] = [];
+    if (testHooks?.beforeTransactionEntry) {
+      await testHooks.beforeTransactionEntry();
+    }
 
+    const created: TelemetryObservationSchedule[] = [];
     const insertedIds: string[] = [];
 
     this.executeWithRetry(() => {
@@ -72,6 +78,12 @@ export class SqliteTelemetryObservationRepository implements ITelemetryObservati
       `);
 
       const tx = this.sqlite.transaction(() => {
+        const now = new Date().toISOString();
+
+        if (workerFencing) {
+          assertWorkerFencingValid(this.sqlite, workerFencing, now);
+        }
+
         for (const input of inputs) {
           const id = input.id || `obs_sch_${crypto.randomUUID()}`;
           const maxAttempts = input.maxAttempts ?? 5;
@@ -99,7 +111,7 @@ export class SqliteTelemetryObservationRepository implements ITelemetryObservati
         }
       });
 
-      tx();
+      tx.immediate();
     });
 
     for (const id of insertedIds) {

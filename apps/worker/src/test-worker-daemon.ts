@@ -267,11 +267,14 @@ export async function runWorkerDaemonTests(): Promise<{
     assert.strictEqual(worker.outboxWorker.isRunning(), false);
     assert.strictEqual(worker.observerWorker.isRunning(), false);
 
-    // Verify process lease row was released and deleted from SQLite by rollback
+    // Verify process lease row was released/tombstoned in SQLite by rollback
     const leaseRow = dbInstance.sqlite
       .prepare("SELECT * FROM worker_process_leases WHERE role = 'EXECUTION_WORKER'")
-      .get();
-    assert.strictEqual(leaseRow, undefined, 'Rollback must have cleanly deleted acquired process lease');
+      .get() as { lease_expires_at: string } | undefined;
+    assert.ok(
+      leaseRow === undefined || new Date(leaseRow.lease_expires_at).getTime() <= Date.now(),
+      'Rollback must have cleanly released/tombstoned acquired process lease'
+    );
 
     // Verify caller database connection remains open and functional
     assert.strictEqual(dbInstance.sqlite.open, true, 'Caller database must not be closed on rollback');
@@ -309,11 +312,14 @@ export async function runWorkerDaemonTests(): Promise<{
     await worker.stop('SUBSEQUENT_STOP');
     assert.strictEqual(worker.status, 'STOPPED');
 
-    // Verify lease row was deleted
+    // Verify lease row was released/tombstoned
     const leaseRow = dbInstance.sqlite
       .prepare("SELECT * FROM worker_process_leases WHERE role = 'EXECUTION_WORKER'")
-      .get();
-    assert.strictEqual(leaseRow, undefined, 'Lease row must be cleanly deleted on clean shutdown');
+      .get() as { lease_expires_at: string } | undefined;
+    assert.ok(
+      leaseRow === undefined || new Date(leaseRow.lease_expires_at).getTime() <= Date.now(),
+      'Lease row must be cleanly released/tombstoned on clean shutdown'
+    );
 
     // Verify heartbeat status transitioned to SHUTTING_DOWN
     const hbRow = dbInstance.sqlite
@@ -417,11 +423,14 @@ export async function runWorkerDaemonTests(): Promise<{
     assert.strictEqual(worker.status, 'STOPPED');
     assert.strictEqual(worker.isStarted, false);
 
-    // Lease row must now be cleanly deleted
+    // Lease row must now be cleanly released/tombstoned
     const leaseRowAfterSettlement = dbInstance.sqlite
       .prepare("SELECT * FROM worker_process_leases WHERE role = 'EXECUTION_WORKER'")
-      .get();
-    assert.strictEqual(leaseRowAfterSettlement, undefined, 'Lease row must be deleted after clean settlement');
+      .get() as { lease_expires_at: string } | undefined;
+    assert.ok(
+      leaseRowAfterSettlement === undefined || new Date(leaseRowAfterSettlement.lease_expires_at).getTime() <= Date.now(),
+      'Lease row must be released/tombstoned after clean settlement'
+    );
 
     dbInstance.close();
   });
@@ -585,8 +594,11 @@ export async function runWorkerDaemonTests(): Promise<{
     // Lease row must still have been cleanly released despite intermediate cycleWorker failure
     const leaseRow = dbInstance.sqlite
       .prepare("SELECT * FROM worker_process_leases WHERE role = 'EXECUTION_WORKER'")
-      .get();
-    assert.strictEqual(leaseRow, undefined, 'Process lease must be deleted even if intermediate subsystem errors');
+      .get() as { lease_expires_at: string } | undefined;
+    assert.ok(
+      leaseRow === undefined || new Date(leaseRow.lease_expires_at).getTime() <= Date.now(),
+      'Process lease must be released/tombstoned even if intermediate subsystem errors'
+    );
 
     dbInstance.close();
   });
@@ -682,11 +694,14 @@ export async function runWorkerDaemonTests(): Promise<{
     assert.strictEqual(worker.status, 'STOPPED');
     assert.strictEqual(worker.isStarted, false);
 
-    // Lease row must now be cleanly deleted
+    // Lease row must now be cleanly released/tombstoned
     const leaseRowAfterSettlement = dbInstance.sqlite
       .prepare("SELECT * FROM worker_process_leases WHERE role = 'EXECUTION_WORKER'")
-      .get();
-    assert.strictEqual(leaseRowAfterSettlement, undefined, 'Lease row must be deleted after clean settlement');
+      .get() as { lease_expires_at: string } | undefined;
+    assert.ok(
+      leaseRowAfterSettlement === undefined || new Date(leaseRowAfterSettlement.lease_expires_at).getTime() <= Date.now(),
+      'Lease row must be released/tombstoned after clean settlement'
+    );
 
     dbInstance.close();
   });
@@ -800,8 +815,11 @@ export async function runWorkerDaemonTests(): Promise<{
     try {
       const leaseRowAfterRecovery = verifyDb.sqlite
         .prepare("SELECT * FROM worker_process_leases WHERE role = 'EXECUTION_WORKER'")
-        .get();
-      assert.strictEqual(leaseRowAfterRecovery, undefined, 'Lease row must be deleted after clean recovery');
+        .get() as { lease_expires_at: string } | undefined;
+      assert.ok(
+        leaseRowAfterRecovery === undefined || new Date(leaseRowAfterRecovery.lease_expires_at).getTime() <= Date.now(),
+        'Lease row must be released/tombstoned after clean recovery'
+      );
     } finally {
       verifyDb.close();
     }

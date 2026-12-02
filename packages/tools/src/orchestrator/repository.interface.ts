@@ -7,6 +7,12 @@ import type {
   MarketingCycle,
   StageStatus,
 } from '@infloura/schemas';
+import type {
+  CycleStateMutationFencingContext,
+  DetailedCycleLock,
+  StageMutationFencingContext,
+  AcquireLockOutcome,
+} from '@infloura/database';
 import type { CycleFilterOptions } from './types.js';
 
 export interface CreateCycleData {
@@ -51,7 +57,8 @@ export interface ICycleRepository {
   updateCycleState(
     id: string,
     state: CycleState,
-    updates?: Partial<Omit<MarketingCycle, 'id' | 'createdAt'>>
+    updates: Partial<Omit<MarketingCycle, 'id' | 'createdAt'>> | undefined,
+    fencingContext: CycleStateMutationFencingContext
   ): Promise<MarketingCycle>;
 
   createStage(data: CreateStageData): Promise<CycleStage>;
@@ -60,14 +67,29 @@ export interface ICycleRepository {
   getStageByType(cycleId: string, stageType: CycleStageType): Promise<CycleStage | null>;
   updateStage(
     id: string,
+    updates: Partial<Omit<CycleStage, 'id' | 'cycleId' | 'stageType'>>,
+    fencingContext: StageMutationFencingContext
+  ): Promise<CycleStage>;
+
+  maintenanceUpdateCycleStateUnfenced?(
+    id: string,
+    state: CycleState,
+    updates?: Partial<Omit<MarketingCycle, 'id' | 'createdAt'>>
+  ): Promise<MarketingCycle>;
+
+  maintenanceUpdateStageUnfenced?(
+    id: string,
     updates: Partial<Omit<CycleStage, 'id' | 'cycleId' | 'stageType'>>
   ): Promise<CycleStage>;
 
   recordEvent(data: CreateEventData): Promise<CycleEvent>;
   getEventsByCycleId(cycleId: string): Promise<CycleEvent[]>;
 
-  acquireLock(lockKey: string, cycleId: string, ttlMs: number): Promise<boolean>;
-  renewLock?(lockKey: string, cycleId: string, ttlMs: number): Promise<boolean>;
-  releaseLock(lockKey: string, cycleId: string): Promise<boolean>;
+  acquireLockDetailed(lockKey: string, cycleId: string, ttlMs: number, options?: any): Promise<AcquireLockOutcome>;
+  acquireLock(lockKey: string, cycleId: string, ttlMs: number, options?: any): Promise<boolean>;
+  renewLock?(lockKey: string, cycleId: string, ttlMs: number, options?: any): Promise<boolean>;
+  releaseLock(lockKey: string, cycleId: string, options?: any): Promise<boolean>;
   getLock(lockKey: string): Promise<CycleLock | null>;
+  getLockDetails?(lockKey: string): Promise<DetailedCycleLock | null>;
+  listLocksByCycleId?(cycleId: string): Promise<DetailedCycleLock[]>;
 }

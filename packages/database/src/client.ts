@@ -385,6 +385,12 @@ export function initializeSchema(client: {
       event_type TEXT NOT NULL,
       payload TEXT NOT NULL,
       status TEXT NOT NULL,
+      claim_token TEXT,
+      claim_epoch INTEGER NOT NULL DEFAULT 0,
+      owner_instance_id TEXT NOT NULL DEFAULT '',
+      lease_expires_at TEXT,
+      quarantined_at TEXT,
+      quarantine_reason TEXT,
       retry_count INTEGER NOT NULL DEFAULT 0,
       max_retries INTEGER NOT NULL DEFAULT 5,
       last_attempt_at TEXT,
@@ -422,6 +428,7 @@ export function initializeSchema(client: {
       paused_at TEXT,
       failure_reason TEXT,
       retry_count INTEGER NOT NULL DEFAULT 0,
+      stream_epoch INTEGER NOT NULL DEFAULT 1,
       metadata TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS marketing_cycles_state_idx ON marketing_cycles (state);
@@ -471,6 +478,10 @@ export function initializeSchema(client: {
     CREATE TABLE IF NOT EXISTS marketing_cycle_locks (
       lock_key TEXT PRIMARY KEY,
       cycle_id TEXT NOT NULL,
+      owner_instance_id TEXT NOT NULL DEFAULT '',
+      owner_process_epoch INTEGER NOT NULL DEFAULT 1,
+      lock_epoch INTEGER NOT NULL DEFAULT 1,
+      is_held INTEGER NOT NULL DEFAULT 0,
       acquired_at TEXT NOT NULL,
       expires_at TEXT NOT NULL
     );
@@ -517,6 +528,7 @@ export function initializeSchema(client: {
       owner_instance_id TEXT NOT NULL,
       process_id INTEGER NOT NULL,
       hostname TEXT NOT NULL,
+      lease_epoch INTEGER NOT NULL DEFAULT 1,
       lease_expires_at TEXT NOT NULL,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
@@ -925,5 +937,200 @@ export function initializeSchema(client: {
 
     migrateOutbox();
   }
+
+  // Step 70: Idempotent transactional schema evolution & backfills for distributed fencing
+  const migrateStep70 = sqlite.transaction(() => {
+    // 1. worker_process_leases: lease_epoch
+    const leaseTableInfo = sqlite.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='worker_process_leases'").get();
+    if (leaseTableInfo) {
+      const leaseCols = sqlite.prepare('PRAGMA table_info(worker_process_leases)').all() as Array<{ name: string }>;
+      if (!leaseCols.some((col) => col.name === 'lease_epoch')) {
+        sqlite.exec('ALTER TABLE worker_process_leases ADD COLUMN lease_epoch INTEGER NOT NULL DEFAULT 1;');
+      }
+      sqlite.exec('UPDATE worker_process_leases SET lease_epoch = 1 WHERE lease_epoch IS NULL;');
+    }
+
+    // 2. marketing_cycles: stream_epoch
+    const cycleTableInfo = sqlite.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='marketing_cycles'").get();
+    if (cycleTableInfo) {
+      const cycleCols = sqlite.prepare('PRAGMA table_info(marketing_cycles)').all() as Array<{ name: string }>;
+      if (!cycleCols.some((col) => col.name === 'stream_epoch')) {
+        sqlite.exec('ALTER TABLE marketing_cycles ADD COLUMN stream_epoch INTEGER NOT NULL DEFAULT 1;');
+      }
+      sqlite.exec('UPDATE marketing_cycles SET stream_epoch = 1 WHERE stream_epoch IS NULL;');
+    }
+
+    // 3. marketing_cycle_locks: owner_instance_id, owner_process_epoch, lock_epoch, is_held
+    const lockTableInfo = sqlite.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='marketing_cycle_locks'").get();
+    if (lockTableInfo) {
+      const lockCols = sqlite.prepare('PRAGMA table_info(marketing_cycle_locks)').all() as Array<{ name: string }>;
+      if (!lockCols.some((col) => col.name === 'owner_instance_id')) {
+        sqlite.exec("ALTER TABLE marketing_cycle_locks ADD COLUMN owner_instance_id TEXT NOT NULL DEFAULT '';");
+      }
+      if (!lockCols.some((col) => col.name === 'owner_process_epoch')) {
+        sqlite.exec('ALTER TABLE marketing_cycle_locks ADD COLUMN owner_process_epoch INTEGER NOT NULL DEFAULT 1;');
+      }
+      if (!lockCols.some((col) => col.name === 'lock_epoch')) {
+        sqlite.exec('ALTER TABLE marketing_cycle_locks ADD COLUMN lock_epoch INTEGER NOT NULL DEFAULT 1;');
+      }
+      if (!lockCols.some((col) => col.name === 'is_held')) {
+        sqlite.exec('ALTER TABLE marketing_cycle_locks ADD COLUMN is_held INTEGER NOT NULL DEFAULT 0;');
+      }
+
+      // Safe Backfill:
+      // Legacy locks without verifiable owner identity must be unheld (is_held = 0, owner_instance_id = '')
+      // Generation defaults lock_epoch = 1, owner_process_epoch = 1
+      sqlite.exec(`
+        UPDATE marketing_cycle_locks
+        SET owner_instance_id = COALESCE(owner_instance_id, ''),
+            owner_process_epoch = COALESCE(owner_process_epoch, 1),
+            lock_epoch = COALESCE(lock_epoch, 1),
+            is_held = CASE
+              WHEN owner_instance_id IS NULL OR owner_instance_id = '' THEN 0
+              ELSE COALESCE(is_held, 0)
+            END;
+      `);
+
+      sqlite.exec('CREATE INDEX IF NOT EXISTS marketing_cycle_locks_held_exp_idx ON marketing_cycle_locks (is_held, expires_at);');
+    }
+  });
+
+  migrateStep70();
+  migrateStep70Unit5(sqlite);
 }
+
+/**
+ * Step 70 Unit 5.1: Idempotent transactional schema evolution & migration for outbox claim fencing & quarantine.
+ */
+export function migrateStep70Unit5(sqlite: Database.Database): void {
+  const migrateTx = sqlite.transaction(() => {
+    // 1. instaflow_outbox_events column additions & index creation
+    const outboxTableInfo = sqlite
+      .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='instaflow_outbox_events'")
+      .get();
+
+    if (outboxTableInfo) {
+      const outboxCols = sqlite
+        .prepare('PRAGMA table_info(instaflow_outbox_events)')
+        .all() as Array<{ name: string }>;
+
+      if (!outboxCols.some((col) => col.name === 'claim_token')) {
+        sqlite.exec('ALTER TABLE instaflow_outbox_events ADD COLUMN claim_token TEXT;');
+      }
+      if (!outboxCols.some((col) => col.name === 'claim_epoch')) {
+        sqlite.exec('ALTER TABLE instaflow_outbox_events ADD COLUMN claim_epoch INTEGER NOT NULL DEFAULT 0;');
+      }
+      if (!outboxCols.some((col) => col.name === 'owner_instance_id')) {
+        sqlite.exec("ALTER TABLE instaflow_outbox_events ADD COLUMN owner_instance_id TEXT NOT NULL DEFAULT '';");
+      }
+      if (!outboxCols.some((col) => col.name === 'lease_expires_at')) {
+        sqlite.exec('ALTER TABLE instaflow_outbox_events ADD COLUMN lease_expires_at TEXT;');
+      }
+      if (!outboxCols.some((col) => col.name === 'quarantined_at')) {
+        sqlite.exec('ALTER TABLE instaflow_outbox_events ADD COLUMN quarantined_at TEXT;');
+      }
+      if (!outboxCols.some((col) => col.name === 'quarantine_reason')) {
+        sqlite.exec('ALTER TABLE instaflow_outbox_events ADD COLUMN quarantine_reason TEXT;');
+      }
+
+      // Safe Backfills:
+      // Ensure defaults on any existing rows without modifying active claim state
+      sqlite.exec(`
+        UPDATE instaflow_outbox_events
+        SET claim_epoch = COALESCE(claim_epoch, 0),
+            owner_instance_id = COALESCE(owner_instance_id, '')
+        WHERE claim_epoch IS NULL OR owner_instance_id IS NULL;
+      `);
+
+      // Approved legacy ambiguity migration:
+      // ONLY rows with status = 'DEAD_LETTER' AND dispatchState IS NOT NULL AND error_log LIKE 'AMBIGUOUS\_%' ESCAPE '\'
+      // are transitioned to 'QUARANTINED'.
+      // Ambiguity is NEVER inferred from dispatchState alone.
+      sqlite.exec(`
+        UPDATE instaflow_outbox_events
+        SET status = 'QUARANTINED',
+            quarantined_at = COALESCE(quarantined_at, updated_at, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+            quarantine_reason = COALESCE(quarantine_reason, 'LEGACY_AMBIGUOUS_DISPATCH_MIGRATION')
+        WHERE status = 'DEAD_LETTER'
+          AND json_extract(payload, '$.dispatchState') IS NOT NULL
+          AND error_log LIKE 'AMBIGUOUS\\_%' ESCAPE '\\';
+      `);
+
+      // Idempotent index creation
+      sqlite.exec(`
+        CREATE INDEX IF NOT EXISTS outbox_claim_fence_idx 
+          ON instaflow_outbox_events (id, claim_token, claim_epoch);
+        CREATE INDEX IF NOT EXISTS outbox_lease_exp_idx 
+          ON instaflow_outbox_events (lease_expires_at);
+        CREATE INDEX IF NOT EXISTS outbox_quarantine_idx 
+          ON instaflow_outbox_events (quarantined_at);
+      `);
+    }
+
+    // 2. outbox_orphaned_receipts table creation, indexes & append-only triggers
+    sqlite.exec(`
+      CREATE TABLE IF NOT EXISTS outbox_orphaned_receipts (
+        id TEXT PRIMARY KEY,
+        outbox_event_id TEXT NOT NULL REFERENCES instaflow_outbox_events(id) ON DELETE RESTRICT,
+        claim_token TEXT NOT NULL,
+        claim_epoch INTEGER NOT NULL,
+        worker_id TEXT NOT NULL,
+        process_instance_id TEXT NOT NULL,
+        external_reference_id TEXT NOT NULL,
+        correlation_id TEXT NOT NULL,
+        receipt_payload TEXT NOT NULL,
+        detected_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS outbox_orphaned_event_idx 
+        ON outbox_orphaned_receipts (outbox_event_id);
+
+      CREATE TRIGGER IF NOT EXISTS outbox_orphaned_receipts_no_update
+      BEFORE UPDATE ON outbox_orphaned_receipts
+      BEGIN
+        SELECT RAISE(ABORT, 'outbox_orphaned_receipts is append-only: updates are prohibited');
+      END;
+
+      CREATE TRIGGER IF NOT EXISTS outbox_orphaned_receipts_no_delete
+      BEFORE DELETE ON outbox_orphaned_receipts
+      BEGIN
+        SELECT RAISE(ABORT, 'outbox_orphaned_receipts is append-only: deletes are prohibited');
+      END;
+    `);
+
+    // 3. outbox_quarantine_reconciliations table creation, indexes & append-only triggers
+    sqlite.exec(`
+      CREATE TABLE IF NOT EXISTS outbox_quarantine_reconciliations (
+        id TEXT PRIMARY KEY,
+        outbox_event_id TEXT NOT NULL REFERENCES instaflow_outbox_events(id) ON DELETE RESTRICT,
+        resolution_type TEXT NOT NULL,
+        operator_id TEXT NOT NULL,
+        verification_method TEXT NOT NULL,
+        verification_reference TEXT NOT NULL,
+        verification_evidence TEXT NOT NULL,
+        verification_hash TEXT NOT NULL,
+        original_dispatch_correlation_id TEXT NOT NULL,
+        original_idempotency_key TEXT NOT NULL,
+        notes TEXT NOT NULL,
+        reconciled_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS outbox_reconciliation_event_idx 
+        ON outbox_quarantine_reconciliations (outbox_event_id);
+
+      CREATE TRIGGER IF NOT EXISTS outbox_quarantine_reconciliations_no_update
+      BEFORE UPDATE ON outbox_quarantine_reconciliations
+      BEGIN
+        SELECT RAISE(ABORT, 'outbox_quarantine_reconciliations is append-only: updates are prohibited');
+      END;
+
+      CREATE TRIGGER IF NOT EXISTS outbox_quarantine_reconciliations_no_delete
+      BEFORE DELETE ON outbox_quarantine_reconciliations
+      BEGIN
+        SELECT RAISE(ABORT, 'outbox_quarantine_reconciliations is append-only: deletes are prohibited');
+      END;
+    `);
+  });
+
+  migrateTx();
+}
+
 

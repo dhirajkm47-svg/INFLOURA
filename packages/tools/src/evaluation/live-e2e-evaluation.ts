@@ -5,6 +5,7 @@ import {
   type DatabaseInstance,
 } from '@infloura/database';
 import { createApplicationContext, type ApplicationContext } from '../app-container.js';
+import { DatabaseProcessLeaseManager } from '../execution/process-lease.js';
 import { MarketingCycleWorker } from '../worker/marketing-worker.js';
 import { ExecutionWorker } from '../execution/worker.js';
 import { AdapterRegistry } from '../execution/registry.js';
@@ -107,6 +108,13 @@ export class LiveE2EEvaluationHarness {
       { leaseDurationMs: 60_000, approvalRepo: context.repositories.approvals }
     );
 
+    const processLeaseManager = new DatabaseProcessLeaseManager(dbInstance.sqlite, {
+      role: 'EXECUTION_WORKER',
+      instanceId: `eval_worker_${evaluationId}`,
+      leaseDurationMs: 300_000,
+    });
+    await processLeaseManager.acquire();
+
     const cycleWorker = new MarketingCycleWorker(
       context.repositories.cycles,
       context.orchestrator,
@@ -115,8 +123,10 @@ export class LiveE2EEvaluationHarness {
         workerId: `eval_worker_${evaluationId}`,
         concurrencyLimit: options.workerConcurrency ?? 2,
         autoStart: false,
+        processLeaseManager,
       }
     );
+    context.orchestrator.setProcessLeaseManager(processLeaseManager);
 
     // 3. Execute Complete 11-Stage End-to-End Cycle
     const stageDetails: StageEvaluationDetail[] = [];
@@ -375,6 +385,9 @@ export class LiveE2EEvaluationHarness {
         },
       };
     } finally {
+      try {
+        await processLeaseManager.release();
+      } catch {}
       dbInstance.close();
     }
   }
