@@ -22,4 +22,6 @@ export * from './observer.repository.js';
 export * from './fencing-assertions.js';
 export * from './knowledge-vault-trigger-validator.js';
 export * from './knowledge-vault.repository.js';
+export * from './social-account.repository.js';
+export * from './credential-vault.repository.js';
 

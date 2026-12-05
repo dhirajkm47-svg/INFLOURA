@@ -76,6 +76,13 @@ import { runStep70Unit6ConcurrencyTests } from '../packages/tools/src/worker/tes
 import { runStep72KnowledgeVaultMigrationTests } from '../packages/database/src/test-step72-knowledge-vault-migration.js';
 import { runStep72KnowledgeVaultRepositoryTests } from '../packages/database/src/test-step72-knowledge-vault-repository.js';
 import { runStep72KnowledgeVaultTests } from '../packages/tools/src/knowledge-vault/test-step72-knowledge-vault.js';
+import { runStep5dPhase1MigrationTests } from '../packages/database/src/test-step5d-phase1-migration.js';
+import { runStep5dPhase1RepositoryTests } from '../packages/database/src/test-step5d-phase1-repository.js';
+import { runVaultPkceTests } from '../packages/tools/test/social/test-vault-pkce.js';
+import { runOAuthStateTests } from '../packages/tools/test/social/test-oauth-state.js';
+import { runStep58OAuthIdentityTests } from '../apps/api/src/test-step58-oauth-identity.js';
+import { runStep59PlatformClientTests } from '../packages/tools/test/social/test-step59-platform-clients.js';
+import { runStep60CredentialLifecycleTests } from '../packages/tools/test/social/test-step60-credential-lifecycle.js';
 
 
 
@@ -387,6 +394,62 @@ async function main() {
         return { success: res.passed === res.total, testsPassed: res.passed, totalTests: res.total };
       },
       defaultCount: 7,
+    },
+    {
+      name: 'Step 5D Phase 1: Social Relational Schema Migration & DDL',
+      fn: async () => {
+        const res = await runStep5dPhase1MigrationTests();
+        return { success: res.passed === res.total, testsPassed: res.passed, totalTests: res.total };
+      },
+      defaultCount: 9,
+    },
+    {
+      name: 'Step 5D Phase 1: Social Repositories & Tenant Isolation',
+      fn: async () => {
+        const res = await runStep5dPhase1RepositoryTests();
+        return { success: res.passed === res.total, testsPassed: res.passed, totalTests: res.total };
+      },
+      defaultCount: 12,
+    },
+    {
+      name: 'Step 5D Phase 2: Security Vault & PKCE Engine',
+      fn: async () => {
+        const res = await runVaultPkceTests();
+        return { success: res.passed === res.total, testsPassed: res.passed, totalTests: res.total };
+      },
+      defaultCount: 15,
+    },
+    {
+      name: 'Step 5D Phase 2: OAuth State & Key Rotation Overlap',
+      fn: async () => {
+        const res = await runOAuthStateTests();
+        return { success: res.passed === res.total, testsPassed: res.passed, totalTests: res.total };
+      },
+      defaultCount: 12,
+    },
+    {
+      name: 'Step 5D Phase 2: Fastify OAuth Routes & Security Headers',
+      fn: async () => {
+        const res = await runStep58OAuthIdentityTests();
+        return { success: res.passed === res.total, testsPassed: res.passed, totalTests: res.total };
+      },
+      defaultCount: 16,
+    },
+    {
+      name: 'Step 5D Phase 3: OAuth Platform Clients & Social Credential Resolver',
+      fn: async () => {
+        const res = await runStep59PlatformClientTests();
+        return { success: res.passed === res.total, testsPassed: res.passed, totalTests: res.total };
+      },
+      defaultCount: 29,
+    },
+    {
+      name: 'Step 5D Phase 4: Credential Lifecycle, Refresh Lease & Durable Revocation',
+      fn: async () => {
+        const res = await runStep60CredentialLifecycleTests();
+        return { success: res.passed === res.total, testsPassed: res.passed, totalTests: res.total };
+      },
+      defaultCount: 21,
     },
   ];
 

@@ -4,6 +4,7 @@ import Database from 'better-sqlite3';
 import { drizzle, type BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import * as schema from './schema/index.js';
 import { migrateStep72KnowledgeVault } from './repositories/knowledge-vault-trigger-validator.js';
+import { migrateSocialIntegrations } from './migrations/step5d-social-migration.js';
 
 export interface DatabaseClientOptions {
   dbPath?: string;
@@ -999,6 +1000,64 @@ export function initializeSchema(client: {
   migrateStep70();
   migrateStep70Unit5(sqlite);
   migrateStep72KnowledgeVault(sqlite);
+  migrateSocialIntegrations(sqlite);
+  migrateSocialIntegrationsPhase4(sqlite);
+}
+
+/**
+ * Step 5D Phase 4: Idempotent transactional additive schema evolution for durable revocation retries,
+ * backoff scheduling, actor attribution, and quarantine diagnostics.
+ * Preserves Phase 1 migrateSocialIntegrations() completely untouched.
+ */
+export function migrateSocialIntegrationsPhase4(sqlite: Database.Database): void {
+  const migrateTx = sqlite.transaction(() => {
+    const credTableInfo = sqlite
+      .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='oauth_credentials'")
+      .get();
+
+    if (!credTableInfo) {
+      return;
+    }
+
+    const credCols = sqlite
+      .prepare('PRAGMA table_info(oauth_credentials)')
+      .all() as Array<{ name: string }>;
+
+    if (!credCols.some((col) => col.name === 'revocation_attempts')) {
+      sqlite.exec(
+        'ALTER TABLE oauth_credentials ADD COLUMN revocation_attempts INTEGER NOT NULL DEFAULT 0;'
+      );
+    }
+    if (!credCols.some((col) => col.name === 'revocation_next_attempt_at')) {
+      sqlite.exec('ALTER TABLE oauth_credentials ADD COLUMN revocation_next_attempt_at TEXT;');
+    }
+    if (!credCols.some((col) => col.name === 'revocation_requested_at')) {
+      sqlite.exec('ALTER TABLE oauth_credentials ADD COLUMN revocation_requested_at TEXT;');
+    }
+    if (!credCols.some((col) => col.name === 'revocation_requested_by')) {
+      sqlite.exec('ALTER TABLE oauth_credentials ADD COLUMN revocation_requested_by TEXT;');
+    }
+    if (!credCols.some((col) => col.name === 'quarantined_at')) {
+      sqlite.exec('ALTER TABLE oauth_credentials ADD COLUMN quarantined_at TEXT;');
+    }
+    if (!credCols.some((col) => col.name === 'quarantine_reason')) {
+      sqlite.exec('ALTER TABLE oauth_credentials ADD COLUMN quarantine_reason TEXT;');
+    }
+
+    // Safe idempotent legacy backfill
+    sqlite.exec(`
+      UPDATE oauth_credentials
+      SET revocation_attempts = COALESCE(revocation_attempts, 0)
+      WHERE revocation_attempts IS NULL;
+    `);
+
+    sqlite.exec(`
+      CREATE INDEX IF NOT EXISTS oauth_credentials_revocation_due_idx
+        ON oauth_credentials(status, revocation_next_attempt_at);
+    `);
+  });
+
+  migrateTx.immediate();
 }
 
 /**

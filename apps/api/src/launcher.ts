@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import path from 'node:path';
 import fs from 'node:fs/promises';
 import { constants } from 'node:fs';
@@ -5,10 +6,18 @@ import type { FastifyInstance } from 'fastify';
 import {
   createDatabaseClient,
   initializeSchema,
+  SqliteCredentialVaultRepository,
   type DatabaseInstance,
 } from '@infloura/database';
+import type { SocialPlatform } from '@infloura/schemas';
 import {
   createApplicationContext,
+  Aes256GcmVault,
+  CredentialRefreshLeaseManager,
+  CredentialRefreshWorker,
+  CredentialRevocationWorker,
+  createOAuthPlatformClient,
+  loadOAuthProviderConfig,
   ExecutionWorker,
   TelemetryObserverWorker,
   MockTelemetryObserverProvider,
@@ -20,6 +29,7 @@ import {
   WorkerDrainTimeoutError,
   DatabaseProcessLeaseManager,
   type ApplicationContext,
+  type IOAuthPlatformClient,
 } from '@infloura/tools';
 import { SecretSanitizer } from '@infloura/shared';
 import { loadConfig, type EnvConfig, loadWorkerConfig, type WorkerConfig } from './config/index.js';
@@ -41,6 +51,11 @@ export interface UnifiedLauncherOptions {
   draftMediaMutex?: DraftMediaMutex | undefined;
   managedMediaDir?: string | undefined;
   contentDraftOptions?: any | undefined;
+  socialLifecycleOptions?: {
+    vault?: Aes256GcmVault | undefined;
+    platformClientResolver?: ((provider: SocialPlatform) => IOAuthPlatformClient) | undefined;
+    fetchImpl?: typeof fetch | undefined;
+  } | undefined;
 }
 
 export interface UnifiedRuntimeInstance {
@@ -49,6 +64,8 @@ export interface UnifiedRuntimeInstance {
   dbInstance: DatabaseInstance;
   outboxWorker: ExecutionWorker;
   observerWorker: TelemetryObserverWorker;
+  socialRefreshWorker: CredentialRefreshWorker;
+  socialRevocationWorker: CredentialRevocationWorker;
   mediaMaintenance: MediaMaintenanceService;
   processLeaseManager: DatabaseProcessLeaseManager;
   draftMediaMutex: DraftMediaMutex;
@@ -126,8 +143,10 @@ export async function createUnifiedLauncher(options?: UnifiedLauncherOptions): P
     role: 'EXECUTION_WORKER',
     leaseDurationMs: workerConfig.WORKER_LEASE_DURATION_MS,
     onFenced: () => {
-      server.log.warn('EXECUTION_WORKER process lease fenced. Halting background outbox worker.');
+      server.log.warn('EXECUTION_WORKER process lease fenced. Halting background workers.');
       outboxWorker.markStopped();
+      socialRefreshWorker.markStopped();
+      socialRevocationWorker.markStopped();
       if (outboxTimer) {
         clearInterval(outboxTimer);
         outboxTimer = null;
@@ -162,6 +181,88 @@ export async function createUnifiedLauncher(options?: UnifiedLauncherOptions): P
       leaseDurationMs: workerConfig.WORKER_LEASE_DURATION_MS,
     }
   );
+
+  // 4b. Configure Social Credential Lifecycle Daemons (Step 5D Phase 4, Lazy Parity Guard)
+  const effectiveIsProduction =
+    workerConfig.NODE_ENV === 'production' || process.env['NODE_ENV'] === 'production';
+  const credentialVaultRepo = new SqliteCredentialVaultRepository(dbInstance);
+  let cachedSocialVault: Aes256GcmVault | null =
+    !effectiveIsProduction && options?.socialLifecycleOptions?.vault
+      ? options.socialLifecycleOptions.vault
+      : null;
+
+  const resolveSocialVault = (): Aes256GcmVault => {
+    if (cachedSocialVault) return cachedSocialVault;
+    const primaryKey =
+      process.env['INFLOURA_CREDENTIAL_VAULT_KEY'] ||
+      process.env['INFLOURA_ENCRYPTION_KEY'] ||
+      (!effectiveIsProduction ? crypto.randomBytes(32) : undefined);
+    cachedSocialVault = new Aes256GcmVault({
+      primaryKey,
+      keyVersion: 1,
+      nodeEnv: effectiveIsProduction ? 'production' : workerConfig.NODE_ENV,
+    });
+    return cachedSocialVault;
+  };
+
+  const cachedPlatformClients = new Map<SocialPlatform, IOAuthPlatformClient>();
+  const resolveSocialPlatformClient = (provider: SocialPlatform): IOAuthPlatformClient => {
+    if (!effectiveIsProduction && options?.socialLifecycleOptions?.platformClientResolver) {
+      return options.socialLifecycleOptions.platformClientResolver(provider);
+    }
+    const cached = cachedPlatformClients.get(provider);
+    if (cached) return cached;
+    const envConfig = loadOAuthProviderConfig(process.env);
+    const client = createOAuthPlatformClient(provider, {
+      config: {
+        ...envConfig,
+        nodeEnv: effectiveIsProduction ? 'production' : workerConfig.NODE_ENV,
+        timeoutMs: workerConfig.SOCIAL_OAUTH_TIMEOUT_MS,
+        allowMockOAuthInProd: false,
+      },
+      fetchImpl: !effectiveIsProduction ? options?.socialLifecycleOptions?.fetchImpl : undefined,
+    });
+    cachedPlatformClients.set(provider, client);
+    return client;
+  };
+
+  const socialRefreshLeaseManager = new CredentialRefreshLeaseManager({
+    credentialVaultRepo,
+    vaultProvider: resolveSocialVault,
+    platformClientResolver: resolveSocialPlatformClient,
+    refreshLeaseDurationMs: workerConfig.SOCIAL_REFRESH_LEASE_DURATION_MS,
+    logger: {
+      info: (obj: unknown, msg: string) => server.log.info(obj, msg),
+      warn: (obj: unknown, msg: string) => server.log.warn(obj, msg),
+      error: (obj: unknown, msg: string) => server.log.error(obj, msg),
+    },
+  });
+
+  const socialRefreshWorker = new CredentialRefreshWorker({
+    credentialVaultRepo,
+    leaseManager: socialRefreshLeaseManager,
+    pollIntervalMs: workerConfig.SOCIAL_LIFECYCLE_POLL_INTERVAL_MS,
+    refreshWindowMs: workerConfig.SOCIAL_REFRESH_WINDOW_MS,
+    logger: {
+      info: (obj: unknown, msg: string) => server.log.info(obj, msg),
+      warn: (obj: unknown, msg: string) => server.log.warn(obj, msg),
+      error: (obj: unknown, msg: string) => server.log.error(obj, msg),
+    },
+  });
+
+  const socialRevocationWorker = new CredentialRevocationWorker({
+    credentialVaultRepo,
+    vaultProvider: resolveSocialVault,
+    platformClientResolver: resolveSocialPlatformClient,
+    pollIntervalMs: workerConfig.SOCIAL_LIFECYCLE_POLL_INTERVAL_MS,
+    leaseDurationMs: workerConfig.SOCIAL_REFRESH_LEASE_DURATION_MS,
+    maxAttempts: workerConfig.SOCIAL_REVOCATION_MAX_ATTEMPTS,
+    logger: {
+      info: (obj: unknown, msg: string) => server.log.info(obj, msg),
+      warn: (obj: unknown, msg: string) => server.log.warn(obj, msg),
+      error: (obj: unknown, msg: string) => server.log.error(obj, msg),
+    },
+  });
 
   // 5. Build Fastify Server with Shared Context
   const server = await buildServer({
@@ -238,6 +339,19 @@ export async function createUnifiedLauncher(options?: UnifiedLauncherOptions): P
         getLastActivityAt: () => observerWorker.getLastPollAt(),
       });
 
+      // Register social lifecycle worker health checks
+      context.heartbeatService.registerComponent('socialRefreshWorker', {
+        name: 'socialRefreshWorker',
+        isHealthy: () => !socialRefreshWorker.isStalled(),
+        getLastActivityAt: () => socialRefreshWorker.getLastPollAt(),
+      });
+
+      context.heartbeatService.registerComponent('socialRevocationWorker', {
+        name: 'socialRevocationWorker',
+        isHealthy: () => !socialRevocationWorker.isStalled(),
+        getLastActivityAt: () => socialRevocationWorker.getLastPollAt(),
+      });
+
       // Register media maintenance health check
       context.heartbeatService.registerComponent('mediaMaintenance', {
         name: 'mediaMaintenance',
@@ -255,6 +369,8 @@ export async function createUnifiedLauncher(options?: UnifiedLauncherOptions): P
       mediaMaintenance.start();
       outboxWorker.markStarted();
       observerWorker.markStarted();
+      socialRefreshWorker.start();
+      socialRevocationWorker.start();
 
       // Start Outbox Polling Loop using internalized tick mutex
       outboxTimer = setInterval(() => {
@@ -284,6 +400,8 @@ export async function createUnifiedLauncher(options?: UnifiedLauncherOptions): P
 
       outboxWorker.markStopped();
       observerWorker.markStopped();
+      socialRefreshWorker.markStopped();
+      socialRevocationWorker.markStopped();
       if (outboxTimer) {
         clearInterval(outboxTimer);
         outboxTimer = null;
@@ -355,6 +473,8 @@ export async function createUnifiedLauncher(options?: UnifiedLauncherOptions): P
       // Step 1: Stop worker polling timers
       outboxWorker.markStopped();
       observerWorker.markStopped();
+      socialRefreshWorker.markStopped();
+      socialRevocationWorker.markStopped();
       if (outboxTimer) {
         clearInterval(outboxTimer);
         outboxTimer = null;
@@ -364,33 +484,71 @@ export async function createUnifiedLauncher(options?: UnifiedLauncherOptions): P
         observerTimer = null;
       }
 
-      // Step 2: Bounded execution drain (Fail-Closed contract)
+      // Step 2: Bounded execution & social lifecycle drain (Fail-Closed contract)
       let drainClean = false;
       let drainFailure: Error | null = null;
 
       try {
-        const drainResult = await outboxWorker.drain(workerConfig.WORKER_SHUTDOWN_TIMEOUT_MS);
-        if (drainResult.drained) {
-          drainClean = true;
-        } else {
+        const timeoutMs = workerConfig.WORKER_SHUTDOWN_TIMEOUT_MS;
+        const [outboxRes, refreshRes, revocationRes] = await Promise.allSettled([
+          outboxWorker.drain(timeoutMs),
+          socialRefreshWorker.drain(timeoutMs),
+          socialRevocationWorker.drain(timeoutMs),
+        ]);
+
+        const timedOutIds: string[] = [];
+        let firstRejection: Error | null = null;
+
+        if (outboxRes.status === 'rejected') {
+          firstRejection =
+            outboxRes.reason instanceof Error
+              ? outboxRes.reason
+              : new Error(String(outboxRes.reason));
+        } else if (!outboxRes.value.drained) {
+          timedOutIds.push(...outboxRes.value.activeJobIds);
+        }
+
+        if (refreshRes.status === 'rejected') {
+          firstRejection ??=
+            refreshRes.reason instanceof Error
+              ? refreshRes.reason
+              : new Error(String(refreshRes.reason));
+        } else if (!refreshRes.value.drained) {
+          timedOutIds.push(...refreshRes.value.activeCredentialIds);
+        }
+
+        if (revocationRes.status === 'rejected') {
+          firstRejection ??=
+            revocationRes.reason instanceof Error
+              ? revocationRes.reason
+              : new Error(String(revocationRes.reason));
+        } else if (!revocationRes.value.drained) {
+          timedOutIds.push(...revocationRes.value.activeCredentialIds);
+        }
+
+        if (firstRejection) {
+          drainFailure = firstRejection;
+        } else if (timedOutIds.length > 0) {
           drainFailure = new WorkerDrainTimeoutError(
-            `OutboxWorker drain timed out after ${workerConfig.WORKER_SHUTDOWN_TIMEOUT_MS}ms with ${drainResult.timedOutCount} active jobs in flight.`,
-            workerConfig.WORKER_SHUTDOWN_TIMEOUT_MS,
-            drainResult.activeJobIds
+            `Worker drain timed out after ${timeoutMs}ms with ${timedOutIds.length} active jobs/credentials in flight.`,
+            timeoutMs,
+            timedOutIds
           );
           server.log.warn(
             {
-              timeoutMs: workerConfig.WORKER_SHUTDOWN_TIMEOUT_MS,
-              timedOutCount: drainResult.timedOutCount,
-              activeJobIds: drainResult.activeJobIds,
+              timeoutMs,
+              timedOutCount: timedOutIds.length,
+              activeIds: timedOutIds,
             },
-            'OutboxWorker drain timed out with active jobs still in flight. Skipping SQLite connection closure and lease release to prevent in-flight write corruption.'
+            'Background worker drain timed out with active jobs or social credential tasks still in flight. Skipping SQLite connection closure and lease release to prevent in-flight write corruption.'
           );
+        } else {
+          drainClean = true;
         }
       } catch (err: unknown) {
         drainClean = false;
         drainFailure = err instanceof Error ? err : new Error(String(err));
-        logCleanupError('outboxWorker.drain', drainFailure);
+        logCleanupError('worker.drain', drainFailure);
       }
 
       // Step 3: Conditional Lease Release:
@@ -528,6 +686,8 @@ export async function createUnifiedLauncher(options?: UnifiedLauncherOptions): P
     dbInstance,
     outboxWorker,
     observerWorker,
+    socialRefreshWorker,
+    socialRevocationWorker,
     mediaMaintenance,
     processLeaseManager,
     draftMediaMutex,

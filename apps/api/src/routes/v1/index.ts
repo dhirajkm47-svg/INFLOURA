@@ -17,10 +17,12 @@ import { instaflowRoutes } from './instaflow.js';
 import { schedulerRoutes } from './scheduler.js';
 import { workerRoutes } from './worker.js';
 import { mediaRoutes } from './media.js';
+import { socialRoutes, type SocialRoutesOptions } from './social.js';
 
 export interface V1RoutesOptions {
   contentDrafts?: ContentDraftRoutesOptions | undefined;
   managedMediaDir?: string | undefined;
+  socialOptions?: SocialRoutesOptions | undefined;
 }
 
 export const v1Routes = (
@@ -90,5 +92,8 @@ export const v1Routes = (
     // 8. Step 24 Background Scheduler & Worker Endpoints
     await fastify.register(schedulerRoutes(context, authenticator));
     await fastify.register(workerRoutes(context, authenticator));
+
+    // 9. Step 5D Phase 2 Fastify OAuth Routes (YouTube & LinkedIn)
+    await fastify.register(socialRoutes(contextOrRepos, authenticator, options?.socialOptions));
   };
 };

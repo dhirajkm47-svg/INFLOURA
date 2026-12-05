@@ -27,6 +27,7 @@ import {
 import { healthRoutes } from './routes/v1/health.js';
 import { v1Routes } from './routes/v1/index.js';
 import type { ContentDraftRoutesOptions } from './routes/v1/content-drafts.js';
+import type { SocialRoutesOptions } from './routes/v1/social.js';
 import { webConsolePlugin } from './plugins/web-console.js';
 
 export const PRODUCTION_ALLOWED_HEADERS = [
@@ -54,6 +55,7 @@ export interface ServerOptions {
   contentDraftOptions?: ContentDraftRoutesOptions | undefined;
   managedMediaDir?: string | undefined;
   webStaticDir?: string | false | undefined;
+  socialOptions?: SocialRoutesOptions | undefined;
 }
 
 /**
@@ -93,6 +95,13 @@ export async function buildServer(options?: ServerOptions): Promise<FastifyInsta
           'req.headers["x-media-ticket"]',
           'req.query.ticket',
           'headers["x-media-ticket"]',
+          'req.query.code',
+          'req.query.state',
+          'req.query.error',
+          'req.query.error_description',
+          'req.headers.authorization',
+          'req.headers["x-api-key"]',
+          'req.headers.cookie',
         ],
         censor: '[REDACTED]',
         ...(baseLogger.redact || {}),
@@ -185,6 +194,11 @@ export async function buildServer(options?: ServerOptions): Promise<FastifyInsta
     v1Routes(context, authenticator, {
       contentDrafts: options?.contentDraftOptions,
       managedMediaDir: options?.managedMediaDir ?? options?.contentDraftOptions?.managedMediaDir,
+      socialOptions: {
+        ...options?.socialOptions,
+        dbInstance: options?.socialOptions?.dbInstance ?? dbInstance,
+        platformNodeEnv: options?.socialOptions?.platformNodeEnv ?? config.NODE_ENV,
+      },
     }),
     { prefix: '/v1' }
   );
