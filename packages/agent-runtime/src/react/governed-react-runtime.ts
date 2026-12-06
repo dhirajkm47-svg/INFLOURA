@@ -9,7 +9,7 @@ import type {
   AgentPendingAction,
 } from '../types/index.js';
 import type { ILLMProvider, LLMMessage } from '../llm/types.js';
-import type { IToolRegistry, IToolExecutor, ToolContext } from '@infloura/tools';
+import type { IToolRegistry, IToolExecutor, ToolContext, ITool } from '@infloura/tools';
 import { ToolBridge } from './tool-bridge.js';
 import { ReActContextBuilder } from './context-builder.js';
 import {
@@ -23,6 +23,13 @@ import {
   AgentMalformedResponseError,
   AgentMaxTurnsExceededError,
 } from '../errors/index.js';
+import {
+  SkillMissingRequiredToolError,
+  SkillUnknownDeclaredToolError,
+  SkillInaccessibleDeclaredToolError,
+  SkillUnauthorizedToolError,
+  type MarketingSkillEngine,
+} from '../skills/index.js';
 
 export interface GovernedReActRuntimeOptions {
   name?: string | undefined;
@@ -37,6 +44,7 @@ export interface GovernedReActRuntimeOptions {
     complianceRule: string;
   }> | undefined;
   governedLearnings?: string[] | undefined;
+  skillEngine?: MarketingSkillEngine | undefined;
 }
 
 /**
@@ -47,10 +55,12 @@ export class GovernedReActAgentRuntime implements IAgentRuntime {
   public readonly name: string;
   public readonly version: string;
   private readonly toolBridge: ToolBridge;
+  private readonly toolRegistry: IToolRegistry;
   private readonly defaultMaxTurns: number;
   private readonly defaultTimeoutMs: number;
   private readonly verifiedFacts?: GovernedReActRuntimeOptions['verifiedFacts'] | undefined;
   private readonly governedLearnings?: string[] | undefined;
+  private skillEngine?: MarketingSkillEngine | undefined;
   private readonly startedTime = Date.now();
 
   constructor(
@@ -61,11 +71,27 @@ export class GovernedReActAgentRuntime implements IAgentRuntime {
   ) {
     this.name = options?.name ?? `react-agent-runtime-${llmProvider.providerName}`;
     this.version = options?.version ?? '1.0.0-governed';
+    this.toolRegistry = toolRegistry;
     this.toolBridge = new ToolBridge(toolRegistry, toolExecutor);
     this.defaultMaxTurns = options?.defaultMaxTurns ?? 5;
     this.defaultTimeoutMs = options?.defaultTimeoutMs ?? 60000;
     this.verifiedFacts = options?.verifiedFacts;
     this.governedLearnings = options?.governedLearnings;
+    this.skillEngine = options?.skillEngine;
+  }
+
+  /**
+   * Atomically updates the active MarketingSkillEngine snapshot for subsequent task executions.
+   */
+  public updateSkillEngine(engine: MarketingSkillEngine): void {
+    this.skillEngine = engine;
+  }
+
+  /**
+   * Returns the currently active MarketingSkillEngine snapshot, if any.
+   */
+  public getSkillEngine(): MarketingSkillEngine | undefined {
+    return this.skillEngine;
   }
 
   public getCapabilities(): AgentRuntimeCapabilities {
@@ -102,6 +128,10 @@ export class GovernedReActAgentRuntime implements IAgentRuntime {
     task: AgentTask<TInput>,
     options?: ExecutionOptions
   ): Promise<AgentExecutionResult<TOutput>> {
+    // Capture the engine snapshot reference once at the start of execution
+    const activeSkillEngine = this.skillEngine;
+    const selectedSkills = activeSkillEngine ? activeSkillEngine.getSkillsForTask(task) : undefined;
+
     const startedAt = new Date().toISOString();
     const startTimeMs = Date.now();
     const executionId = `exec_${crypto.randomUUID()}`;
@@ -130,14 +160,105 @@ export class GovernedReActAgentRuntime implements IAgentRuntime {
       options.abortSignal.addEventListener('abort', () => abortController.abort());
     }
 
-    // Build Context & Message History
+    // Build Context & Message History using the captured skills snapshot
     const messages: LLMMessage[] = ReActContextBuilder.buildInitialMessages(task, {
       verifiedFacts: this.verifiedFacts,
       governedLearnings: this.governedLearnings,
+      skills: selectedSkills,
     });
 
     const allowedScopes = (task.context.metadata?.scopes as string[]) || ['*'];
-    const toolDefinitions = this.toolBridge.getSanitizedToolDefinitions(allowedScopes);
+    const isSuperAdmin = allowedScopes.includes('*');
+    const isToolScopePermitted = (tool: ITool): boolean => {
+      if (isSuperAdmin) return true;
+      if (tool.requiredScopes.length === 0) return true;
+      return tool.requiredScopes.some((scope) => allowedScopes.includes(scope));
+    };
+
+    // Pre-flight Validation of declared skill tools against registry and caller scopes
+    if (selectedSkills && selectedSkills.length > 0) {
+      for (const skill of selectedSkills) {
+        // Pre-flight 1: requiredTools validation (deterministic priority)
+        if (skill.metadata.requiredTools && skill.metadata.requiredTools.length > 0) {
+          const missingRequired: string[] = [];
+          for (const reqToolName of skill.metadata.requiredTools) {
+            if (!this.toolRegistry.has(reqToolName)) {
+              missingRequired.push(reqToolName);
+              continue;
+            }
+            const tool = this.toolRegistry.get(reqToolName)!;
+            if (!isToolScopePermitted(tool)) {
+              missingRequired.push(reqToolName);
+            }
+          }
+          if (missingRequired.length > 0) {
+            const availableTools = this.toolRegistry
+              .list()
+              .filter((t) => isToolScopePermitted(t))
+              .map((t) => t.name);
+            throw new SkillMissingRequiredToolError(
+              skill.metadata.id,
+              missingRequired,
+              availableTools
+            );
+          }
+        }
+
+        // Pre-flight 2: allowedTools validation
+        if (skill.metadata.allowedTools && skill.metadata.allowedTools.length > 0) {
+          for (const toolName of skill.metadata.allowedTools) {
+            if (!this.toolRegistry.has(toolName)) {
+              const availableTools = this.toolRegistry.list().map((t) => t.name);
+              throw new SkillUnknownDeclaredToolError(
+                skill.metadata.id,
+                toolName,
+                availableTools
+              );
+            }
+            const tool = this.toolRegistry.get(toolName)!;
+            if (!isToolScopePermitted(tool)) {
+              throw new SkillInaccessibleDeclaredToolError(
+                skill.metadata.id,
+                toolName,
+                tool.requiredScopes,
+                allowedScopes
+              );
+            }
+          }
+        }
+      }
+    }
+
+    // Compute Effective Skill-to-Tool Authorization Policy
+    let effectiveAllowedTools: Set<string> | null = null;
+    if (selectedSkills && selectedSkills.length > 0) {
+      const constrainedSkills = selectedSkills.filter(
+        (s) => s.metadata.allowedTools !== undefined
+      );
+
+      if (constrainedSkills.length > 0) {
+        // Dominant Constrained Union: union of all declared allowlists
+        const unionSet = new Set<string>();
+        for (const cs of constrainedSkills) {
+          for (const toolName of cs.metadata.allowedTools!) {
+            unionSet.add(toolName);
+          }
+        }
+        effectiveAllowedTools = unionSet;
+
+        const unconstrainedCount = selectedSkills.length - constrainedSkills.length;
+        if (unconstrainedCount > 0) {
+          console.warn(
+            `[GovernedReActRuntime] Active skills contain mixed authorization policies (${constrainedSkills.length} constrained, ${unconstrainedCount} unconstrained). Enforcing dominant constrained union [${Array.from(unionSet).join(', ')}].`
+          );
+        }
+      }
+    }
+
+    let toolDefinitions = this.toolBridge.getSanitizedToolDefinitions(allowedScopes);
+    if (effectiveAllowedTools !== null) {
+      toolDefinitions = toolDefinitions.filter((def) => effectiveAllowedTools!.has(def.name));
+    }
 
     const executedToolEvents: AgentToolExecutionEvent[] = [];
     const pendingActions: AgentPendingAction[] = [];
@@ -181,6 +302,47 @@ export class GovernedReActAgentRuntime implements IAgentRuntime {
           let hitApprovalGate = false;
 
           for (const call of assistantMsg.toolCalls) {
+            // Skill-to-Tool Runtime Authorization Enforcement
+            if (effectiveAllowedTools !== null && !effectiveAllowedTools.has(call.function.name)) {
+              const sanitizedInputPayload: Record<string, unknown> = {
+                _redacted: true,
+                argumentKeys: Object.keys(call.function.arguments || {}),
+              };
+
+              const activeSkillIds = selectedSkills?.map((s) => s.metadata.id) ?? [];
+              const unauthorizedErr = new SkillUnauthorizedToolError(
+                call.function.name,
+                Array.from(effectiveAllowedTools),
+                activeSkillIds[0]
+              );
+              const unauthorizedMsg = unauthorizedErr.message;
+
+              console.warn(
+                `[SECURITY_AUDIT] Unauthorized tool invocation intercepted: tool="${call.function.name}", taskId="${task.id}", activeSkills=[${activeSkillIds.join(', ')}]`
+              );
+
+              executedToolEvents.push({
+                toolCallId: call.id,
+                toolName: call.function.name,
+                inputPayload: sanitizedInputPayload,
+                durationMs: 0,
+                status: 'ERROR',
+                errorMessage: unauthorizedMsg,
+              });
+
+              messages.push({
+                role: 'tool',
+                toolCallId: call.id,
+                name: call.function.name,
+                content: JSON.stringify({
+                  status: 'UNAUTHORIZED_TOOL',
+                  error: `Tool "${call.function.name}" is not permitted under active skill policy. Permitted tools: [${Array.from(effectiveAllowedTools).join(', ')}]`,
+                }),
+              });
+
+              continue;
+            }
+
             const toolCallSignature = `${call.function.name}:${JSON.stringify(call.function.arguments)}`;
 
             // Duplicate Tool Call Protection within same execution

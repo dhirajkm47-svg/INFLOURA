@@ -73,6 +73,10 @@ import { runStep70Unit4MutationFencingTests } from '../packages/database/src/tes
 import { runStep70Unit5MigrationTests } from '../packages/database/src/test-step70-unit5-migration.js';
 import { runStep70Unit5OutboxRepositoryTests } from '../packages/database/src/test-step70-unit5-outbox-repository.js';
 import { runStep70Unit6ConcurrencyTests } from '../packages/tools/src/worker/test-step70-unit6-concurrency.js';
+import { runBrandMemoryDatabaseTests } from '../packages/database/src/test-brand-memory.js';
+import { runBrandAudienceRuntimeTests } from '../packages/agent-runtime/src/test-brand-audience-memory.js';
+import { runBrandMemoryGenerationTests } from '../packages/tools/src/content-generation/test-brand-memory-generation.js';
+import { runMarketingSkillEngineTests } from '../packages/agent-runtime/src/test-marketing-skill-engine.js';
 import { runStep72KnowledgeVaultMigrationTests } from '../packages/database/src/test-step72-knowledge-vault-migration.js';
 import { runStep72KnowledgeVaultRepositoryTests } from '../packages/database/src/test-step72-knowledge-vault-repository.js';
 import { runStep72KnowledgeVaultTests } from '../packages/tools/src/knowledge-vault/test-step72-knowledge-vault.js';
@@ -370,6 +374,38 @@ async function main() {
         return { success: res.success, testsPassed: res.passed, totalTests: res.total };
       },
       defaultCount: 32,
+    },
+    {
+      name: 'Brand Memory Database Repositories (Hermes Unit 2)',
+      fn: async () => {
+        const res = await runBrandMemoryDatabaseTests();
+        return { success: res.passed === res.total, testsPassed: res.passed, totalTests: res.total };
+      },
+      defaultCount: 8,
+    },
+    {
+      name: 'Brand & Audience Agent Runtime Memory (Hermes Unit 2)',
+      fn: async () => {
+        const res = await runBrandAudienceRuntimeTests();
+        return { success: res.passed === res.total, testsPassed: res.passed, totalTests: res.total };
+      },
+      defaultCount: 5,
+    },
+    {
+      name: 'Brand Memory Generation & Orchestration (Hermes Unit 2)',
+      fn: async () => {
+        const res = await runBrandMemoryGenerationTests();
+        return { success: res.success, testsPassed: res.testsPassed, totalTests: res.totalTests };
+      },
+      defaultCount: 8,
+    },
+    {
+      name: 'Marketing Skill Engine & Governed Tool Authorization (Hermes)',
+      fn: async () => {
+        const res = await runMarketingSkillEngineTests();
+        return { success: res.success, testsPassed: res.testsPassed, totalTests: res.totalTests };
+      },
+      defaultCount: 75,
     },
     {
       name: 'Step 72: Knowledge Vault Schema Migration & Trigger Safety',

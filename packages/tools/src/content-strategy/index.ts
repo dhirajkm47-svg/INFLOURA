@@ -12,3 +12,4 @@ export * from './deduplication.js';
 export * from './memory.js';
 export * from './engine.js';
 export * from './mock-strategy-data.js';
+export * from './arbitrator.js';

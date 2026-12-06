@@ -34,6 +34,7 @@ export type FormatConstraintConfig = z.infer<typeof FormatConstraintConfigSchema
 export type GeneratedContent = z.infer<typeof GeneratedContentSchema>;
 export type ContentGenerationInput = z.input<typeof ContentGenerationInputSchema>;
 export type ContentGenerationResult = z.infer<typeof ContentGenerationResultSchema>;
+export type { AudiencePersona, BrandProfile, BrandVoiceTone } from '@infloura/schemas';
 
 export interface IContentGenerationEngine {
   generate(input: ContentGenerationInput): Promise<ContentGenerationResult>;

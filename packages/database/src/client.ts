@@ -5,6 +5,10 @@ import { drizzle, type BetterSQLite3Database } from 'drizzle-orm/better-sqlite3'
 import * as schema from './schema/index.js';
 import { migrateStep72KnowledgeVault } from './repositories/knowledge-vault-trigger-validator.js';
 import { migrateSocialIntegrations } from './migrations/step5d-social-migration.js';
+import {
+  STATIC_INSTAFLOW_BRAND_PROFILE,
+  DEFAULT_INSTAFLOW_PERSONAS,
+} from '@infloura/schemas';
 
 export interface DatabaseClientOptions {
   dbPath?: string;
@@ -999,6 +1003,7 @@ export function initializeSchema(client: {
 
   migrateStep70();
   migrateStep70Unit5(sqlite);
+  migrateHermesUnit2BrandMemory(sqlite);
   migrateStep72KnowledgeVault(sqlite);
   migrateSocialIntegrations(sqlite);
   migrateSocialIntegrationsPhase4(sqlite);
@@ -1192,6 +1197,109 @@ export function migrateStep70Unit5(sqlite: Database.Database): void {
   });
 
   migrateTx();
+}
+
+/**
+ * Hermes Unit 2: Idempotent transactional migration and seeding for Brand Profiles & Audience Personas.
+ */
+export function migrateHermesUnit2BrandMemory(sqlite: Database.Database): void {
+  const migrateTx = sqlite.transaction(() => {
+    // 1. Table: brand_profiles
+    sqlite.exec(`
+      CREATE TABLE IF NOT EXISTS brand_profiles (
+        id TEXT PRIMARY KEY,
+        brand_name TEXT NOT NULL,
+        primary_value_prop TEXT NOT NULL,
+        tone TEXT NOT NULL DEFAULT 'EMPOWERING_PRACTICAL',
+        target_reading_grade_level INTEGER NOT NULL DEFAULT 7,
+        style_guidelines TEXT NOT NULL,
+        forbidden_words TEXT NOT NULL,
+        is_default INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE UNIQUE INDEX IF NOT EXISTS brand_profiles_default_uniq_idx
+      ON brand_profiles (is_default)
+      WHERE is_default = 1;
+
+      CREATE TABLE IF NOT EXISTS audience_personas (
+        id TEXT PRIMARY KEY,
+        brand_id TEXT NOT NULL REFERENCES brand_profiles(id) ON DELETE CASCADE,
+        audience_key TEXT NOT NULL,
+        persona_name TEXT NOT NULL,
+        pain_points TEXT NOT NULL,
+        primary_goals TEXT NOT NULL,
+        tone_preference TEXT NOT NULL DEFAULT 'EMPOWERING_PRACTICAL',
+        common_objections TEXT NOT NULL,
+        exclusions TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE UNIQUE INDEX IF NOT EXISTS audience_personas_brand_audience_uniq_idx
+      ON audience_personas (brand_id, audience_key);
+
+      CREATE INDEX IF NOT EXISTS audience_personas_brand_idx
+      ON audience_personas (brand_id);
+    `);
+
+    // 2. Idempotent Seeding: Default Brand Profile
+    const existingDefault = sqlite
+      .prepare('SELECT id FROM brand_profiles WHERE is_default = 1 LIMIT 1')
+      .get() as { id: string } | undefined;
+
+    if (!existingDefault) {
+      const p = STATIC_INSTAFLOW_BRAND_PROFILE;
+      const insertBrandStmt = sqlite.prepare(`
+        INSERT INTO brand_profiles (
+          id, brand_name, primary_value_prop, tone, target_reading_grade_level,
+          style_guidelines, forbidden_words, is_default, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET is_default = 1
+      `);
+      insertBrandStmt.run(
+        p.id,
+        p.brandName,
+        p.primaryValueProp,
+        p.tone,
+        p.targetReadingGradeLevel,
+        JSON.stringify(p.styleGuidelines),
+        JSON.stringify(p.forbiddenWords),
+        p.createdAt || new Date().toISOString(),
+        p.updatedAt || new Date().toISOString()
+      );
+    }
+
+    // 3. Idempotent / Partial-Seed Recovery: Audience Personas
+    const defaultBrandId = existingDefault ? existingDefault.id : STATIC_INSTAFLOW_BRAND_PROFILE.id;
+    const insertPersonaStmt = sqlite.prepare(`
+      INSERT INTO audience_personas (
+        id, brand_id, audience_key, persona_name, pain_points,
+        primary_goals, tone_preference, common_objections, exclusions,
+        created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(brand_id, audience_key) DO NOTHING
+    `);
+
+    for (const persona of DEFAULT_INSTAFLOW_PERSONAS) {
+      insertPersonaStmt.run(
+        persona.id,
+        defaultBrandId,
+        persona.audienceKey,
+        persona.personaName,
+        JSON.stringify(persona.painPoints),
+        JSON.stringify(persona.primaryGoals),
+        persona.tonePreference,
+        JSON.stringify(persona.commonObjections),
+        JSON.stringify(persona.exclusions),
+        persona.createdAt || new Date().toISOString(),
+        persona.updatedAt || new Date().toISOString()
+      );
+    }
+  });
+
+  migrateTx.immediate();
 }
 
 

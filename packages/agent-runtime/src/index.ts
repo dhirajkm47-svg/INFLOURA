@@ -10,5 +10,6 @@ export * from './mock/index.js';
 export * from './llm/index.js';
 export * from './react/index.js';
 export * from './evaluation/index.js';
+export * from './skills/index.js';
 export * from './test-real-agent-runtime.js';
 export * from './test-step27-integration.js';

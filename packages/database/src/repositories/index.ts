@@ -19,6 +19,7 @@ export * from './experiment.repository.js';
 export * from './optimization.repository.js';
 export * from './attribution.repository.js';
 export * from './observer.repository.js';
+export * from './brand-memory.repository.js';
 export * from './fencing-assertions.js';
 export * from './knowledge-vault-trigger-validator.js';
 export * from './knowledge-vault.repository.js';

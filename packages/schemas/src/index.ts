@@ -14,5 +14,7 @@ export * from './orchestrator.js';
 export * from './schedule.js';
 export * from './auth.js';
 export * from './media.js';
+export * from './brand-memory.js';
+export * from './strategy-selection.js';
 export * from './knowledge-vault.js';
 export * from './social.js';

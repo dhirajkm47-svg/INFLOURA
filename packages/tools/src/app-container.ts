@@ -17,6 +17,7 @@ import {
   SqliteOptimizationRepository,
   SqliteAttributionRepository,
   SqliteTelemetryObservationRepository,
+  SqliteBrandMemoryRepository,
   SqliteKnowledgeVaultRepository,
 } from '@infloura/database';
 import type {
@@ -30,6 +31,7 @@ import type {
   IScheduleRepository,
   IWorkerHeartbeatRepository,
   ITelemetryObservationRepository,
+  IBrandMemoryRepository,
   IKnowledgeVaultRepository,
 } from '@infloura/database';
 import { KnowledgeVaultService } from './knowledge-vault/service.js';
@@ -125,6 +127,7 @@ export interface ApplicationContextOptions {
   heartbeatService?: WorkerHeartbeatService | undefined;
   instaFlowClient?: IInstaFlowClient | undefined;
   memoryPublisher?: IMemoryPublisher | undefined;
+  brandMemoryRepo?: IBrandMemoryRepository | undefined;
   knowledgeVaultRepo?: IKnowledgeVaultRepository | undefined;
   knowledgeVaultService?: KnowledgeVaultService | undefined;
 }
@@ -147,6 +150,7 @@ export interface ApplicationRepositories {
   attributions: IAttributionRepository;
   policies: IOptimizationRepository;
   observations: ITelemetryObservationRepository;
+  brandMemory?: IBrandMemoryRepository | undefined;
   knowledgeVault?: IKnowledgeVaultRepository | undefined;
 }
 
@@ -201,6 +205,7 @@ export function createApplicationContext(options?: ApplicationContextOptions): A
   const attributionRepo = options?.attributionRepo ?? (db ? new SqliteAttributionRepository(db.db) : new InMemoryAttributionRepository());
   const policyRepo = options?.policyRepo ?? (db ? new SqliteOptimizationRepository(db.db) : new InMemoryOptimizationRepository());
   const observationRepo = options?.observationRepo ?? (db ? new SqliteTelemetryObservationRepository(db) : ({} as ITelemetryObservationRepository));
+  const brandMemoryRepo = options?.brandMemoryRepo ?? (db ? new SqliteBrandMemoryRepository(db) : undefined);
   const knowledgeVaultRepo =
     options?.knowledgeVaultRepo ??
     (db?.sqlite ? new SqliteKnowledgeVaultRepository(db.sqlite) : undefined);
@@ -226,6 +231,7 @@ export function createApplicationContext(options?: ApplicationContextOptions): A
     attributions: attributionRepo,
     policies: policyRepo,
     observations: observationRepo,
+    brandMemory: brandMemoryRepo,
     knowledgeVault: knowledgeVaultRepo,
   };
 
@@ -318,6 +324,7 @@ export function createApplicationContext(options?: ApplicationContextOptions): A
     draftsRepo,
     telemetryObservationRepo: observationRepo,
     outboxRepo,
+    brandMemoryRepo,
   });
 
   // 4. Resolve Scheduler & Workers

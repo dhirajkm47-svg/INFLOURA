@@ -18,6 +18,7 @@ export * from './experiment.interface.js';
 export * from './optimization.interface.js';
 export * from './attribution.interface.js';
 export * from './observer.interface.js';
+export * from './brand-memory.interface.js';
 export * from './knowledge-vault.interface.js';
 export * from './social.interface.js';
 

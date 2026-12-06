@@ -1461,6 +1461,7 @@ export async function runStep70Unit6ConcurrencyTests(): Promise<{
           outboxRepo: context.repositories.outbox,
           telemetryObservationRepo: opts.includeObservationRepo ? context.repositories.observations : undefined,
           allowImmediateDevWindow: opts.includeObservationRepo,
+          brandMemoryRepo: context.repositories.brandMemory,
         });
 
       const orchestrator = makeRealOrchestrator({ includeObservationRepo: true });
@@ -2008,6 +2009,7 @@ export async function runStep70Unit6ConcurrencyTests(): Promise<{
         policyRegistry: new PolicyRegistry(context.repositories.policies),
         draftsRepo: context.repositories.drafts,
         outboxRepo: context.repositories.outbox,
+        brandMemoryRepo: context.repositories.brandMemory,
       });
       alienOrchestrator.setFencingContext({
         instanceId: 'inst_alien_b',

@@ -14,5 +14,6 @@ export * from './orchestrator.js';
 export * from './schedules.js';
 export * from './heartbeats.js';
 export * from './leases.js';
+export * from './brand-memory.js';
 export * from './knowledge-vault.js';
 export * from './social.js';

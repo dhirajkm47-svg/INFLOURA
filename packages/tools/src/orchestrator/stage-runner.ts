@@ -3,6 +3,17 @@ import type {
   CycleStageType,
   MarketingCycle,
   PerformanceEvaluation,
+  BrandProfile,
+  BrandVoiceConfig,
+  AudiencePersona,
+} from '@infloura/schemas';
+import {
+  BrandProfileSchema,
+  AudiencePersonaSchema,
+  mapBrandProfileToBrandVoice,
+  STATIC_INSTAFLOW_BRAND_PROFILE,
+  StrategySelectionRationaleSchema,
+  toCanonicalSelectionRationale,
 } from '@infloura/schemas';
 import type { StageExecutionResult, StageExecutionOptions } from './types.js';
 import type { ICycleRepository } from './repository.interface.js';
@@ -13,6 +24,7 @@ import {
   CycleStreamEpochMismatchError,
   StageMutationFencedError,
   type WorkerFencingContext,
+  type IBrandMemoryRepository,
 } from '@infloura/database';
 import { CycleStateMachine } from './state-machine.js';
 
@@ -22,6 +34,7 @@ import { TrendIntelligenceEngine } from '../trend-intelligence/engine.js';
 import { MarketingOpportunityEngine } from '../opportunity-engine/engine.js';
 import { ContentStrategyEngine } from '../content-strategy/engine.js';
 import { StrategyStatusSchema } from '../content-strategy/schemas.js';
+import { StrategyArbitrator } from '../content-strategy/arbitrator.js';
 import { ContentGenerationEngine } from '../content-generation/engine.js';
 import { ApprovalService } from '../approval/service.js';
 import type { IApprovalRepository } from '../approval/repository.interface.js';
@@ -80,6 +93,13 @@ export interface StageRunnerDependencies {
   telemetryObservationRepo?: ITelemetryObservationRepository | undefined;
   outboxRepo?: IExecutionOutboxRepository | undefined;
   allowImmediateDevWindow?: boolean | undefined;
+  brandMemoryRepo?: IBrandMemoryRepository | undefined;
+}
+
+export interface SanitizedDatabaseErrorCause {
+  readonly operation: 'brand_profile_lookup' | 'default_brand_lookup' | 'audience_persona_lookup';
+  readonly code: string;
+  readonly category: 'DATABASE_LOCK_TIMEOUT' | 'DATABASE_FATAL_IO' | 'DATABASE_UNEXPECTED_FAILURE';
 }
 
 export class StageRunner {
@@ -340,6 +360,231 @@ export class StageRunner {
   }
 
   // ----------------------------------------------------
+  // Unit 2: Brand & Audience Memory Resolution & Diagnostics
+  // ----------------------------------------------------
+  private classifyDatabaseError(
+    err: unknown,
+    stageType: CycleStageType,
+    safeOperationLabel: 'brand_profile_lookup' | 'default_brand_lookup' | 'audience_persona_lookup'
+  ): StageExecutionError {
+    if (err instanceof StageExecutionError) {
+      return err;
+    }
+
+    const errObj = err as any;
+    const sqliteCode = typeof errObj?.code === 'string'
+      ? errObj.code
+      : typeof errObj?.rawCode === 'string'
+      ? errObj.rawCode
+      : 'UNKNOWN';
+
+    const isTransient = sqliteCode === 'SQLITE_BUSY' || sqliteCode === 'SQLITE_LOCKED';
+    const isFatal = sqliteCode === 'SQLITE_IOERR' || sqliteCode === 'SQLITE_CORRUPT' || sqliteCode === 'SQLITE_CANTOPEN' || sqliteCode === 'SQLITE_FULL';
+
+    const category = isTransient
+      ? 'DATABASE_LOCK_TIMEOUT'
+      : isFatal
+      ? 'DATABASE_FATAL_IO'
+      : 'DATABASE_UNEXPECTED_FAILURE';
+
+    const isRetryable = isTransient;
+
+    const error = new StageExecutionError(
+      `Database ${isTransient ? 'transient lock' : isFatal ? 'permanent storage' : 'unexpected'} failure during ${safeOperationLabel} [CODE: ${sqliteCode}] [CATEGORY: ${category}].`,
+      stageType,
+      isRetryable
+    );
+
+    (error as any).cause = {
+      operation: safeOperationLabel,
+      code: sqliteCode,
+      category,
+    } satisfies SanitizedDatabaseErrorCause;
+
+    return error;
+  }
+
+  private async resolveActiveBrandProfile(
+    cycle: MarketingCycle,
+    stageType: CycleStageType
+  ): Promise<{ profile: BrandProfile; voice: BrandVoiceConfig }> {
+    const isExplicitlyProvided = Boolean(
+      cycle.metadata && 'brandId' in cycle.metadata && cycle.metadata.brandId !== undefined
+    );
+
+    if (isExplicitlyProvided) {
+      const rawBrandId = (cycle.metadata as any).brandId;
+
+      if (typeof rawBrandId !== 'string' || rawBrandId.trim().length === 0) {
+        const valueType = rawBrandId === null ? 'null' : Array.isArray(rawBrandId) ? 'array' : typeof rawBrandId;
+        throw new StageExecutionError(
+          `Invalid cycle metadata: "brandId" property must be a non-empty string (received type: ${valueType}).`,
+          stageType,
+          false
+        );
+      }
+
+      const explicitBrandId = rawBrandId.trim();
+
+      if (!this.deps.brandMemoryRepo) {
+        throw new StageExecutionError(
+          'Brand memory repository is not configured, but brandId is explicitly specified. Cannot resolve requested brand.',
+          stageType,
+          false
+        );
+      }
+
+      let rawProfile: BrandProfile | null = null;
+      try {
+        rawProfile = await this.deps.brandMemoryRepo.getBrandProfile(explicitBrandId);
+      } catch (err) {
+        throw this.classifyDatabaseError(err, stageType, 'brand_profile_lookup');
+      }
+
+      if (!rawProfile) {
+        throw new StageExecutionError(
+          'Requested brand profile was not found in brand memory repository.',
+          stageType,
+          false
+        );
+      }
+
+      const parsed = BrandProfileSchema.safeParse(rawProfile);
+      if (!parsed.success) {
+        throw new StageExecutionError(
+          'Brand profile contains corrupted data.',
+          stageType,
+          false
+        );
+      }
+
+      const voice = mapBrandProfileToBrandVoice(parsed.data);
+      return { profile: parsed.data, voice };
+    }
+
+    if (!this.deps.brandMemoryRepo) {
+      const profile = STATIC_INSTAFLOW_BRAND_PROFILE;
+      const voice = mapBrandProfileToBrandVoice(profile);
+      return { profile, voice };
+    }
+
+    let defaultRawProfile: BrandProfile | null = null;
+    try {
+      defaultRawProfile = await this.deps.brandMemoryRepo.getDefaultBrandProfile();
+    } catch (err) {
+      throw this.classifyDatabaseError(err, stageType, 'default_brand_lookup');
+    }
+
+    if (!defaultRawProfile) {
+      throw new StageExecutionError(
+        'No default brand profile configured in brand memory repository.',
+        stageType,
+        false
+      );
+    }
+
+    const parsedDefault = BrandProfileSchema.safeParse(defaultRawProfile);
+    if (!parsedDefault.success) {
+      throw new StageExecutionError(
+        'Default brand profile contains corrupted data.',
+        stageType,
+        false
+      );
+    }
+
+    const defaultVoice = mapBrandProfileToBrandVoice(parsedDefault.data);
+    return { profile: parsedDefault.data, voice: defaultVoice };
+  }
+
+  private async resolveActiveAudiencePersona(
+    activeBrandId: string,
+    candidateStrategy: any,
+    cycle: MarketingCycle,
+    stageType: CycleStageType
+  ): Promise<AudiencePersona | null> {
+    if (cycle.metadata && 'requirePersona' in cycle.metadata && cycle.metadata.requirePersona !== undefined) {
+      if (typeof cycle.metadata.requirePersona !== 'boolean') {
+        throw new StageExecutionError(
+          'Invalid cycle metadata: "requirePersona" property must be a boolean.',
+          stageType,
+          false
+        );
+      }
+    }
+    const isPersonaRequired = Boolean(cycle.metadata?.requirePersona);
+
+    const strategyAudience = candidateStrategy.targetAudience;
+    if (cycle.metadata && 'audienceKey' in cycle.metadata && cycle.metadata.audienceKey !== undefined) {
+      const rawAudienceKey = (cycle.metadata as any).audienceKey;
+      if (typeof rawAudienceKey !== 'string' || rawAudienceKey.trim().length === 0) {
+        throw new StageExecutionError(
+          'Invalid cycle metadata: "audienceKey" property must be a non-empty string.',
+          stageType,
+          false
+        );
+      }
+      const trimmedAudienceKey = rawAudienceKey.trim();
+      if (trimmedAudienceKey !== strategyAudience) {
+        throw new StageExecutionError(
+          `Cycle metadata audienceKey "${trimmedAudienceKey}" conflicts with approved strategy targetAudience "${strategyAudience}". Approved strategy audience is authoritative.`,
+          stageType,
+          false
+        );
+      }
+    }
+
+    const effectiveAudienceKey = strategyAudience;
+
+    if (!this.deps.brandMemoryRepo) {
+      if (isPersonaRequired) {
+        throw new StageExecutionError(
+          'Brand memory repository is not configured, but requirePersona is true. Cannot retrieve persona.',
+          stageType,
+          false
+        );
+      }
+      return null;
+    }
+
+    let rawPersona: AudiencePersona | null = null;
+    try {
+      rawPersona = await this.deps.brandMemoryRepo.getAudiencePersona(activeBrandId, effectiveAudienceKey);
+    } catch (err) {
+      throw this.classifyDatabaseError(err, stageType, 'audience_persona_lookup');
+    }
+
+    if (!rawPersona) {
+      if (isPersonaRequired) {
+        throw new StageExecutionError(
+          `Required audience persona "${effectiveAudienceKey}" for brand "${activeBrandId}" was not found in repository.`,
+          stageType,
+          false
+        );
+      }
+      return null;
+    }
+
+    if (rawPersona.brandId !== activeBrandId) {
+      throw new StageExecutionError(
+        `Audience persona "${rawPersona.id}" belongs to brand "${rawPersona.brandId}", not active brand "${activeBrandId}".`,
+        stageType,
+        false
+      );
+    }
+
+    const parsed = AudiencePersonaSchema.safeParse(rawPersona);
+    if (!parsed.success) {
+      throw new StageExecutionError(
+        'Audience persona contains corrupted data.',
+        stageType,
+        false
+      );
+    }
+
+    return parsed.data;
+  }
+
+  // ----------------------------------------------------
   // Stage 4: CONTENT STRATEGY (Consumes Stage 3 Opportunity Output)
   // ----------------------------------------------------
   private async runContentStrategyStage(
@@ -372,11 +617,13 @@ export class StageRunner {
       }
     }
 
+    const activeBrand = await this.resolveActiveBrandProfile(cycle, 'CONTENT_STRATEGY');
+
     const stratResult = await this.deps.contentStrategyEngine.generate({
       opportunities,
       targetBrandContext: {
-        brandName: 'InstaFlow',
-        primaryValueProp: 'Instagram DM Automation & Creator Lead Funnels',
+        brandName: activeBrand.profile.brandName,
+        primaryValueProp: activeBrand.profile.primaryValueProp,
       },
       retrievedLearnings,
     });
@@ -429,6 +676,7 @@ export class StageRunner {
       outputReferences: {
         strategies: stratResult.strategies,
         strategyPlanId,
+        brandId: activeBrand.profile.id,
       },
       nextStage,
     };
@@ -450,10 +698,39 @@ export class StageRunner {
       );
     }
 
+    const activeBrand = await this.resolveActiveBrandProfile(cycle, 'CONTENT_GENERATION');
+    const approvedBrandId = stage4.outputReferences.brandId;
+
+    if (approvedBrandId !== undefined) {
+      if (typeof approvedBrandId !== 'string' || approvedBrandId.trim().length === 0) {
+        throw new CorruptedStageCheckpointError(
+          'Content generation stage cannot run: Content Strategy checkpoint is missing a valid brandId.'
+        );
+      }
+      if (activeBrand.profile.id !== approvedBrandId) {
+        throw new StageExecutionError(
+          `Content generation stage brand "${activeBrand.profile.id}" conflicts with approved strategy brand "${approvedBrandId}". Brand identity cannot be altered after strategy approval.`,
+          'CONTENT_GENERATION',
+          false
+        );
+      }
+    } else {
+      if (this.deps.brandMemoryRepo || (cycle.metadata && 'brandId' in cycle.metadata && cycle.metadata.brandId !== undefined)) {
+        throw new CorruptedStageCheckpointError(
+          'Content generation stage cannot run: Content Strategy checkpoint is missing a valid brandId.'
+        );
+      }
+    }
+
     const rawStrategies = stage4.outputReferences.strategies;
     if (!Array.isArray(rawStrategies) || rawStrategies.length === 0) {
       throw new CorruptedStageCheckpointError(
         'Content generation stage cannot run: Content Strategy checkpoint output is missing, corrupted, or contains empty strategies.'
+      );
+    }
+    if (rawStrategies.length > 500) {
+      throw new CorruptedStageCheckpointError(
+        `Content generation stage cannot run: Content Strategy checkpoint contains more than 500 strategies (${rawStrategies.length}).`
       );
     }
 
@@ -487,17 +764,7 @@ export class StageRunner {
       }
     }
 
-    // 2. Locate Candidate Strategy with APPROVED_FOR_DRAFTING status
-    const candidateStrategy = rawStrategies.find((s: any) => s.status === 'APPROVED_FOR_DRAFTING');
-    if (!candidateStrategy) {
-      throw new StageExecutionError(
-        'Content generation stage cannot run: no strategy with APPROVED_FOR_DRAFTING status found in checkpoint.',
-        'CONTENT_GENERATION',
-        false
-      );
-    }
-
-    // 3. Stage 3 Checkpoint State Validation
+    // 2. Stage 3 Checkpoint State Validation
     const stage3 = await this.deps.cycleRepo.getStageByType(cycle.id, 'OPPORTUNITY_ANALYSIS');
     if (!stage3 || stage3.status !== 'COMPLETED' || !stage3.outputReferences) {
       throw new StageExecutionError(
@@ -514,7 +781,7 @@ export class StageRunner {
       );
     }
 
-    // 4. Complete Opportunity Array Structural Validation
+    // 3. Complete Opportunity Array Structural Validation
     for (let j = 0; j < rawOpportunities.length; j++) {
       const o = rawOpportunities[j];
       if (!o || typeof o !== 'object') {
@@ -544,52 +811,70 @@ export class StageRunner {
       }
     }
 
-    // 5. Historical Checkpoint Provenance & Sensitive-Topic Revalidation
-    const underlyingOpp = rawOpportunities.find((o: any) => o.id === candidateStrategy.opportunityId);
-    if (!underlyingOpp) {
-      throw new StageExecutionError(
-        `Content generation stage cannot run: strategy "${candidateStrategy.id}" references opportunity "${candidateStrategy.opportunityId}" which does not exist in Stage 3 checkpoint.`,
+    // 4. Pre-arbitration persona queries & validation
+    if (cycle.metadata && 'requirePersona' in cycle.metadata && cycle.metadata.requirePersona !== undefined) {
+      if (typeof cycle.metadata.requirePersona !== 'boolean') {
+        throw new StageExecutionError(
+          'Invalid cycle metadata: "requirePersona" property must be a boolean.',
+          'CONTENT_GENERATION',
+          false
+        );
+      }
+    }
+    const isPersonaRequired = Boolean(cycle.metadata?.requirePersona);
+
+    const personaMap = new Map<string, any>();
+    if (isPersonaRequired && this.deps.brandMemoryRepo) {
+      try {
+        const personas = await this.deps.brandMemoryRepo.listAudiencePersonas(activeBrand.profile.id);
+        for (const p of personas) {
+          if (p && p.audienceKey) {
+            personaMap.set(p.audienceKey, p);
+          }
+        }
+      } catch (err) {
+        throw this.classifyDatabaseError(err, 'CONTENT_GENERATION', 'audience_persona_lookup');
+      }
+    }
+
+    // 5. Deterministic Strategy Arbitration
+    const evaluatedAt = new Date().toISOString();
+    const arbitrationResult = StrategyArbitrator.arbitrate({
+      rawStrategies,
+      rawOpportunities,
+      activeBrandId: activeBrand.profile.id,
+      requirePersona: isPersonaRequired,
+      personaMap: isPersonaRequired ? personaMap : undefined,
+      brandMemoryRepoConfigured: Boolean(this.deps.brandMemoryRepo),
+      audienceKey: typeof cycle.metadata?.audienceKey === 'string' ? cycle.metadata.audienceKey : null,
+      evaluatedAt,
+    });
+
+    if (!arbitrationResult.selectedStrategy) {
+      const stageError = new StageExecutionError(
+        'Content generation stage cannot run: no eligible strategy candidate selected during arbitration.',
         'CONTENT_GENERATION',
         false
       );
+      (stageError as any).cause = { selectionRationale: arbitrationResult.rationale };
+      throw stageError;
     }
 
-    if (underlyingOpp.lifecycle !== 'READY_FOR_STRATEGY') {
-      throw new StageExecutionError(
-        `Content generation stage cannot run: strategy "${candidateStrategy.id}" lacks verified READY_FOR_STRATEGY opportunity provenance in Stage 3 checkpoint (found lifecycle: "${underlyingOpp.lifecycle}").`,
-        'CONTENT_GENERATION',
-        false
-      );
-    }
+    const candidateStrategy = arbitrationResult.selectedStrategy;
 
-    const isUnderlyingOppSensitive =
-      underlyingOpp.lifecycle === 'MONITORING' ||
-      underlyingOpp.risk === 'HIGH' ||
-      underlyingOpp.warnings.some((w: string) => w.toLowerCase().includes('sensitive') || w.toLowerCase().includes('crisis'));
+    // 6. Resolve Active Audience Persona (handles optional persona when requirePersona is false)
+    const activePersona = await this.resolveActiveAudiencePersona(
+      activeBrand.profile.id,
+      candidateStrategy,
+      cycle,
+      'CONTENT_GENERATION'
+    );
 
-    if (isUnderlyingOppSensitive || underlyingOpp.risk !== 'LOW') {
-      throw new StageExecutionError(
-        `Content generation stage cannot run: strategy "${candidateStrategy.id}" references opportunity "${underlyingOpp.id}" with sensitive topic or non-low risk restrictions (risk: "${underlyingOpp.risk}", lifecycle: "${underlyingOpp.lifecycle}").`,
-        'CONTENT_GENERATION',
-        false
-      );
-    }
-
-    const hasUncorroboratedWarning =
-      underlyingOpp.warnings.some((w: string) => w.toLowerCase().includes('uncorroborated') || w.toLowerCase().includes('single-source')) ||
-      (Array.isArray(candidateStrategy.warnings) &&
-        candidateStrategy.warnings.some((w: string) => w.toLowerCase().includes('uncorroborated') || w.toLowerCase().includes('single-source')));
-
-    if (hasUncorroboratedWarning) {
-      throw new StageExecutionError(
-        `Content generation stage cannot run: strategy "${candidateStrategy.id}" or underlying opportunity "${underlyingOpp.id}" carries uncorroborated single-source warning.`,
-        'CONTENT_GENERATION',
-        false
-      );
-    }
-
+    // 7. Generate content with selected candidate
     const genResult = await this.deps.contentGenerationEngine.generate({
       strategy: candidateStrategy,
+      brandVoice: activeBrand.voice,
+      audiencePersona: activePersona ?? undefined,
     });
 
     if (!genResult.content || !genResult.content.id) {
@@ -602,13 +887,27 @@ export class StageRunner {
 
     const draftId = genResult.content.id;
 
+    // 8. Pre-persistence validation of selection rationale
+    const validatedRationale = StrategySelectionRationaleSchema.parse(
+      toCanonicalSelectionRationale(arbitrationResult.rationale)
+    );
+
+    const outputReferences: Record<string, any> = {
+      generatedContent: genResult.content,
+      generatedContentDraftIds: [draftId],
+      brandId: activeBrand.profile.id,
+      audienceKey: candidateStrategy.targetAudience,
+      personaApplied: Boolean(activePersona),
+      strategySelectionRationale: validatedRationale,
+    };
+    if (genResult.warnings && genResult.warnings.length > 0) {
+      outputReferences.warnings = genResult.warnings;
+    }
+
     return {
       stageType: 'CONTENT_GENERATION',
       status: 'COMPLETED',
-      outputReferences: {
-        generatedContent: genResult.content,
-        generatedContentDraftIds: [draftId],
-      },
+      outputReferences,
       nextStage,
     };
   }
