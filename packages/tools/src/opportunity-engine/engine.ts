@@ -265,7 +265,11 @@ export class MarketingOpportunityEngine implements IOpportunityEngine {
         targetAudience,
         primaryOutcome,
         isSensitive,
-        riskWarnings
+        riskWarnings,
+        {
+          brandName: input.targetBrandContext.brandName,
+          primaryFocus: input.targetBrandContext.primaryFocus,
+        }
       );
 
       // 6. Formulate Explainable Rationale
@@ -274,8 +278,14 @@ export class MarketingOpportunityEngine implements IOpportunityEngine {
         : `Backed by ${trend.evidence.length} citation(s) across ${corroboration.independentDomainCount} verified independent domain(s) (uncorroborated; capped at QUALIFIED).`;
 
       const whyNow = `Trend lifecycle is ${trend.lifecycle} with recency score ${trend.score.recencyScore.toFixed(2)} and category ${trend.category}.`;
-      const businessImpactThesis = `Targets ${primaryOutcome} by positioning InstaFlow's DM automation for ${targetAudience.toLowerCase().replace('_', ' ')}.`;
-      const strategicFitExplanation = `Aligns with InstaFlow focus on "${input.targetBrandContext.primaryFocus}" with relevance score ${scoring.relevance.toFixed(2)}.`;
+      const brandName = input.targetBrandContext.brandName;
+      const isLegacyInstaFlow = brandName === 'InstaFlow';
+      const businessImpactThesis = isLegacyInstaFlow
+        ? `Targets ${primaryOutcome} by positioning InstaFlow's DM automation for ${targetAudience.toLowerCase().replace('_', ' ')}.`
+        : `Targets ${primaryOutcome} by positioning ${brandName} (${input.targetBrandContext.primaryFocus}) for ${targetAudience.toLowerCase().replace('_', ' ')}.`;
+      const strategicFitExplanation = isLegacyInstaFlow
+        ? `Aligns with InstaFlow focus on "${input.targetBrandContext.primaryFocus}" with relevance score ${scoring.relevance.toFixed(2)}.`
+        : `Aligns with ${brandName} focus on "${input.targetBrandContext.primaryFocus}" with relevance score ${scoring.relevance.toFixed(2)}.`;
 
       const uncertainties: string[] = [];
       if (trend.score.confidenceScore < 0.5) {

@@ -18,6 +18,7 @@ import {
   calculateSourceDiversity,
   calculateRecencyScore,
   calculateInstaFlowRelevance,
+  calculateBrandRelevance,
   calculateCompositeConfidence,
   normalizeDomainString,
 } from './scoring.js';
@@ -28,12 +29,18 @@ import { normalizePublicationDate } from '../web-research/normalization.js';
  * TrendIntelligenceEngine — Analyzes research evidence to produce grounded TrendSignals
  */
 export class TrendIntelligenceEngine {
+  constructor(private readonly options?: { clockFn?: (() => number) | undefined }) {}
+
   /**
    * Analyzes structured research results to synthesize evidence-backed trend signals
    */
-  async analyze(input: TrendIntelligenceInput): Promise<TrendIntelligenceResult> {
+  async analyze(
+    input: TrendIntelligenceInput,
+    analyzeOptions?: { referenceTimeMs?: number | undefined }
+  ): Promise<TrendIntelligenceResult> {
     const startTime = Date.now();
-    const analyzedAt = new Date().toISOString();
+    const referenceTimeMs = analyzeOptions?.referenceTimeMs ?? this.options?.clockFn?.() ?? Date.now();
+    const analyzedAt = new Date(referenceTimeMs).toISOString();
 
     // 1. Validate Input Schema
     const validatedInput = TrendIntelligenceInputSchema.parse(input);
@@ -111,8 +118,18 @@ export class TrendIntelligenceEngine {
       // Calculate bounded score breakdown
       const evidenceStrength = calculateEvidenceStrength(clusterSignals.length, syndicatedCount);
       const sourceDiversity = calculateSourceDiversity(clusterSignals.length, uniqueDomainCount);
-      const recencyScore = calculateRecencyScore(clusterSignals);
-      const instaFlowRelevance = calculateInstaFlowRelevance(cluster.keywords, cluster.category);
+      const recencyScore = calculateRecencyScore(clusterSignals, referenceTimeMs);
+      const isCustomBrand =
+        Boolean(validatedInput.targetBrandContext?.brandName) &&
+        validatedInput.targetBrandContext.brandName !== 'InstaFlow';
+
+      const instaFlowRelevance = isCustomBrand
+        ? calculateBrandRelevance(
+            cluster.keywords,
+            cluster.title,
+            validatedInput.targetBrandContext.corePillars
+          )
+        : calculateInstaFlowRelevance(cluster.keywords, cluster.category);
       const score = calculateCompositeConfidence(
         evidenceStrength,
         sourceDiversity,

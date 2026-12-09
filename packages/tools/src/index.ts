@@ -25,4 +25,7 @@ export * from './worker/index.js';
 export * from './evaluation/index.js';
 export * from './observer/index.js';
 export * from './media-generation/index.js';
+export * from './crypto/index.js';
+export * from './oauth/index.js';
+export * from './backup/index.js';
 export * from './app-container.js';

@@ -19,4 +19,15 @@ export * from './experiment.repository.js';
 export * from './optimization.repository.js';
 export * from './attribution.repository.js';
 export * from './observer.repository.js';
+export * from './oauth-flow-session.repository.js';
+export * from './oauth-credential.repository.js';
+export * from './oauth-revocation-job.repository.js';
+export * from './video-editing.repository.js';
+export * from './media-asset.repository.js';
+export * from './video-edl.repository.js';
+export * from './video-scene-plan.repository.js';
+export * from './video-quality-evaluation.repository.js';
+export * from './video-revision-proposal.repository.js';
+export * from './video-editing-orchestrator.repository.js';
+
 

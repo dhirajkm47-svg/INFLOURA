@@ -6,6 +6,7 @@ import {
   InvalidCycleStateTransitionError,
   CycleLockedError,
   CorruptedStageCheckpointError,
+  UnsupportedExecutionModeError,
 } from '@infloura/tools';
 import {
   InvalidMetricValueError,
@@ -38,6 +39,19 @@ export function errorHandler(
         code: 'VALIDATION_ERROR',
         message: 'Request payload failed schema validation',
         details: { issues: error.issues },
+      },
+      timestamp,
+    });
+  }
+
+  // 1b. Handle Unsupported Execution Mode rejections (400)
+  if (error instanceof UnsupportedExecutionModeError) {
+    request.log.warn({ err: error }, 'Unsupported execution mode requested');
+    return reply.status(400).send({
+      success: false,
+      error: {
+        code: 'UNSUPPORTED_EXECUTION_MODE',
+        message: error.message,
       },
       timestamp,
     });

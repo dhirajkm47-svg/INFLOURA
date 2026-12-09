@@ -1,14 +1,48 @@
 import type {
+  ApprovalAuditEntry,
+  ApprovalRequest,
   ContentDraft,
   CreateContentDraftInput,
   ContentStatus,
   ContentPlatform,
+  ContentFormat,
   RenderedMediaAsset,
 } from '@infloura/schemas';
 
+export interface AtomicDraftEditInput {
+  draftId: string;
+  updates: Partial<
+    Pick<
+      ContentDraft,
+      'title' | 'body' | 'caption' | 'hook' | 'callToAction' | 'hashtags' | 'visualSuggestions' | 'structuredContent'
+    >
+  >;
+  editedFields: string[];
+  editorSubject: string;
+  computeHash: (
+    mergedDraft: ContentDraft,
+    latestApprovalPayload?: Record<string, unknown>
+  ) => {
+    newHash: string;
+    buildApprovalPayload: (existingPayload: Record<string, unknown>) => Record<string, unknown>;
+  };
+  beforeCommitHook?: (() => Promise<void> | void) | undefined;
+}
+
+export interface AtomicDraftEditResult {
+  draft: ContentDraft;
+  updatedApprovals: ApprovalRequest[];
+  createdApproval: ApprovalRequest | null;
+  auditEntries: ApprovalAuditEntry[];
+}
+
 export interface ContentDraftFilterOptions {
+  workspaceId?: string | null | undefined;
+  cycleId?: string | undefined;
+  strategyId?: string | undefined;
   status?: ContentStatus | undefined;
   platform?: ContentPlatform | undefined;
+  format?: ContentFormat | undefined;
   opportunityId?: string | undefined;
   limit?: number | undefined;
   offset?: number | undefined;
@@ -20,7 +54,7 @@ export interface AttachMediaAssetOptions {
 }
 
 export interface IContentDraftRepository {
-  create(input: CreateContentDraftInput & { id?: string }): Promise<ContentDraft>;
+  create(input: CreateContentDraftInput & { id?: string; workspaceId?: string | null | undefined }): Promise<ContentDraft>;
   getById(id: string): Promise<ContentDraft | null>;
   list(options?: ContentDraftFilterOptions): Promise<ContentDraft[]>;
   updateStatus(id: string, status: ContentStatus): Promise<ContentDraft | null>;
@@ -29,7 +63,7 @@ export interface IContentDraftRepository {
     updates: Partial<
       Pick<
         ContentDraft,
-        'body' | 'hook' | 'callToAction' | 'hashtags' | 'visualSuggestions' | 'payloadHash' | 'mediaAsset'
+        'title' | 'body' | 'caption' | 'hook' | 'callToAction' | 'hashtags' | 'visualSuggestions' | 'structuredContent' | 'payloadHash' | 'mediaAsset'
       >
     >
   ): Promise<ContentDraft | null>;
@@ -39,6 +73,7 @@ export interface IContentDraftRepository {
     newPayloadHash: string,
     options?: AttachMediaAssetOptions
   ): Promise<ContentDraft>;
+  editDraftAndSyncApprovalsAtomically?(input: AtomicDraftEditInput): Promise<AtomicDraftEditResult | null>;
   isMediaFilenameReferenced(filename: string): Promise<boolean>;
   delete(id: string): Promise<boolean>;
 }

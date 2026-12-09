@@ -11,6 +11,29 @@ export const IsoDateTimeSchema = z
   .string()
   .datetime({ message: 'Invalid ISO 8601 datetime format' });
 
+const CANONICAL_UTC_REGEX = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+
+/**
+ * Validates canonical 24-char UTC ISO-8601 timestamps (YYYY-MM-DDTHH:mm:ss.sssZ)
+ * including real calendar/time validity (e.g., rejects 2026-02-30 or month 13).
+ */
+export function isCanonicalUtcTimestamp(value: string): boolean {
+  if (typeof value !== 'string' || !CANONICAL_UTC_REGEX.test(value)) {
+    return false;
+  }
+  const ms = Date.parse(value);
+  if (!Number.isFinite(ms)) {
+    return false;
+  }
+  return new Date(ms).toISOString() === value;
+}
+
+export const UtcIsoTimestampSchema = z
+  .string()
+  .refine(isCanonicalUtcTimestamp, {
+    message: 'Timestamp must be canonical UTC ISO-8601 (YYYY-MM-DDTHH:mm:ss.sssZ) with valid calendar date/time',
+  });
+
 export const NormalizedScoreSchema = z
   .number()
   .min(0, 'Score cannot be less than 0')

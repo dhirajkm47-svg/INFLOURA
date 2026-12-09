@@ -26,7 +26,7 @@ export interface OllamaProviderOptions {
  * Top-Level Raw Model Output Schema
  * Validates structural integrity before format-specific validation.
  */
-const RawModelOutputSchema = z.object({
+export const RawModelOutputSchema = z.object({
   title: z.string().min(1, 'Model output title must be non-empty'),
   hookText: z.string().min(1, 'Model output hookText must be non-empty'),
   primaryBody: z.string().min(1, 'Model output primaryBody must be non-empty'),
@@ -38,7 +38,7 @@ const RawModelOutputSchema = z.object({
   structuredContent: z.record(z.unknown()),
 });
 
-type RawModelOutput = z.infer<typeof RawModelOutputSchema>;
+export type RawModelOutput = z.infer<typeof RawModelOutputSchema>;
 
 export class ModelOutputValidationError extends Error {
   constructor(message: string) {
@@ -329,62 +329,73 @@ export class OllamaContentGenerationProvider implements IContentGenerationProvid
   }
 
   private validateTopLevelOutput(data: unknown): RawModelOutput {
-    const parseResult = RawModelOutputSchema.safeParse(data);
-    if (!parseResult.success) {
-      const errorDetails = parseResult.error.errors.map((e) => `${e.path.join('.')}: ${e.message}`).join('; ');
-      throw new ModelOutputValidationError(`Model output failed top-level schema validation: ${errorDetails}`);
-    }
-    return parseResult.data;
+    return validateRawModelOutput(data);
   }
 
   private validateStructuredContent(
     structuredData: unknown,
     contentType: ContentType
   ): StructuredContent {
-    switch (contentType) {
-      case 'INSTAGRAM_REEL':
-      case 'YOUTUBE_SHORT': {
-        const result = InstagramReelStructureSchema.safeParse(structuredData);
-        if (!result.success) {
-          throw new ModelOutputValidationError(
-            `Model output failed Instagram Reel structured schema validation: ${result.error.message}`
-          );
-        }
-        return result.data;
-      }
+    return validateStructuredContentForType(structuredData, contentType);
+  }
+}
 
-      case 'INSTAGRAM_CAROUSEL':
-      case 'LINKEDIN_CAROUSEL': {
-        const result = CarouselStructureSchema.safeParse(structuredData);
-        if (!result.success) {
-          throw new ModelOutputValidationError(
-            `Model output failed Carousel structured schema validation: ${result.error.message}`
-          );
-        }
-        return result.data;
-      }
+export function validateRawModelOutput(data: unknown): RawModelOutput {
+  const parseResult = RawModelOutputSchema.safeParse(data);
+  if (!parseResult.success) {
+    const errorDetails = parseResult.error.errors.map((e) => `${e.path.join('.')}: ${e.message}`).join('; ');
+    throw new ModelOutputValidationError(`Model output failed top-level schema validation: ${errorDetails}`);
+  }
+  return parseResult.data;
+}
 
-      case 'LINKEDIN_POST': {
-        const result = LinkedInPostStructureSchema.safeParse(structuredData);
-        if (!result.success) {
-          throw new ModelOutputValidationError(
-            `Model output failed LinkedIn Post structured schema validation: ${result.error.message}`
-          );
-        }
-        return result.data;
+export function validateStructuredContentForType(
+  structuredData: unknown,
+  contentType: ContentType
+): StructuredContent {
+  switch (contentType) {
+    case 'INSTAGRAM_REEL':
+    case 'YOUTUBE_SHORT': {
+      const result = InstagramReelStructureSchema.safeParse(structuredData);
+      if (!result.success) {
+        throw new ModelOutputValidationError(
+          `Model output failed Instagram Reel structured schema validation: ${result.error.message}`
+        );
       }
+      return result.data;
+    }
 
-      case 'BLOG_POST':
-      case 'CASE_STUDY':
-      default: {
-        const result = BlogPostStructureSchema.safeParse(structuredData);
-        if (!result.success) {
-          throw new ModelOutputValidationError(
-            `Model output failed Blog Post structured schema validation: ${result.error.message}`
-          );
-        }
-        return result.data;
+    case 'INSTAGRAM_CAROUSEL':
+    case 'LINKEDIN_CAROUSEL': {
+      const result = CarouselStructureSchema.safeParse(structuredData);
+      if (!result.success) {
+        throw new ModelOutputValidationError(
+          `Model output failed Carousel structured schema validation: ${result.error.message}`
+        );
       }
+      return result.data;
+    }
+
+    case 'LINKEDIN_POST': {
+      const result = LinkedInPostStructureSchema.safeParse(structuredData);
+      if (!result.success) {
+        throw new ModelOutputValidationError(
+          `Model output failed LinkedIn Post structured schema validation: ${result.error.message}`
+        );
+      }
+      return result.data;
+    }
+
+    case 'BLOG_POST':
+    case 'CASE_STUDY':
+    default: {
+      const result = BlogPostStructureSchema.safeParse(structuredData);
+      if (!result.success) {
+        throw new ModelOutputValidationError(
+          `Model output failed Blog Post structured schema validation: ${result.error.message}`
+        );
+      }
+      return result.data;
     }
   }
 }

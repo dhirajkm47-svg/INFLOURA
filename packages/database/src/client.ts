@@ -13,6 +13,7 @@ export interface DatabaseClientOptions {
 
 export type InflouraDatabase = BetterSQLite3Database<typeof schema>;
 export type SqliteDatabase = Database.Database;
+export { Database };
 
 export interface DatabaseInstance {
   db: InflouraDatabase;
@@ -264,13 +265,21 @@ export function consolidateBaselineDuplicates(
   return tx();
 }
 
+export interface InitializeSchemaOptions {
+  defaultWorkspaceMaxTotalBytes?: number | undefined;
+  defaultWorkspaceMaxConcurrentUploads?: number | undefined;
+}
+
 /**
  * Ensures core tables and indexes are initialized in the target SQLite database
  */
-export function initializeSchema(client: {
-  exec: (sql: string) => void;
-  sqlite?: Database.Database;
-} | Database.Database): void {
+export function initializeSchema(
+  client: {
+    exec: (sql: string) => void;
+    sqlite?: Database.Database;
+  } | Database.Database,
+  options?: InitializeSchemaOptions
+): void {
   const sqlite = (client as any)?.sqlite ?? (typeof (client as any)?.transaction === 'function' ? (client as any) : undefined);
   if (!sqlite || typeof sqlite.transaction !== 'function' || typeof (client as any)?.exec !== 'function') {
     throw new Error(
@@ -331,15 +340,20 @@ export function initializeSchema(client: {
 
     CREATE TABLE IF NOT EXISTS content_drafts (
       id TEXT PRIMARY KEY,
+      cycle_id TEXT,
+      strategy_id TEXT,
       opportunity_id TEXT REFERENCES marketing_opportunities(id),
       platform TEXT NOT NULL,
       format TEXT NOT NULL,
       status TEXT NOT NULL,
+      title TEXT,
       hook TEXT NOT NULL,
       body TEXT NOT NULL,
+      caption TEXT,
       call_to_action TEXT,
       hashtags TEXT NOT NULL,
       visual_suggestions TEXT NOT NULL,
+      structured_content TEXT,
       media_asset TEXT,
       media_filename TEXT,
       payload_hash TEXT NOT NULL,
@@ -790,6 +804,22 @@ export function initializeSchema(client: {
         // Ignore backfill query errors
       }
       sqlite.exec('CREATE INDEX IF NOT EXISTS content_drafts_media_filename_idx ON content_drafts (media_filename);');
+
+      // Idempotent P2 additive columns for multi-format cycle-linked draft persistence
+      const additiveDraftColumns: Array<[string, string]> = [
+        ['cycle_id', 'TEXT'],
+        ['strategy_id', 'TEXT'],
+        ['title', 'TEXT'],
+        ['caption', 'TEXT'],
+        ['structured_content', 'TEXT'],
+      ];
+      for (const [colName, colType] of additiveDraftColumns) {
+        if (!draftCols.some((col) => col.name === colName)) {
+          sqlite.exec(`ALTER TABLE content_drafts ADD COLUMN ${colName} ${colType};`);
+        }
+      }
+      sqlite.exec('CREATE INDEX IF NOT EXISTS content_drafts_cycle_idx ON content_drafts (cycle_id);');
+      sqlite.exec('CREATE INDEX IF NOT EXISTS content_drafts_strategy_idx ON content_drafts (strategy_id);');
     }
   } catch {
     // Table may not exist or columns already added
@@ -925,5 +955,1422 @@ export function initializeSchema(client: {
 
     migrateOutbox();
   }
+
+  // Step 59: Unit 5D-2 OAuth Credentials Vault & Flow Sessions Migration & Schema Compatibility
+  const migrateOAuth = sqlite.transaction(() => {
+    // 1. Ensure oauth_credentials table exists
+    sqlite.exec(`
+      CREATE TABLE IF NOT EXISTS oauth_credentials (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        platform TEXT NOT NULL,
+        account_reference TEXT NOT NULL,
+        account_name TEXT,
+        auth_type TEXT NOT NULL,
+        encrypted_access_token TEXT NOT NULL,
+        access_token_iv TEXT NOT NULL,
+        access_token_auth_tag TEXT NOT NULL,
+        encrypted_refresh_token TEXT,
+        refresh_token_iv TEXT,
+        refresh_token_auth_tag TEXT,
+        key_version INTEGER NOT NULL DEFAULT 1,
+        expires_at TEXT NOT NULL,
+        refresh_token_expires_at TEXT,
+        requires_interactive_renewal INTEGER NOT NULL DEFAULT 0,
+        scopes TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'ACTIVE',
+        credential_version INTEGER NOT NULL DEFAULT 1,
+        lease_owner TEXT,
+        lease_expires_at TEXT,
+        lease_purpose TEXT,
+        revocation_attempts INTEGER NOT NULL DEFAULT 0,
+        revocation_last_error TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+    `);
+
+    // 2. Ensure oauth_flow_sessions table exists
+    sqlite.exec(`
+      CREATE TABLE IF NOT EXISTS oauth_flow_sessions (
+        state_token TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        principal_subject TEXT NOT NULL,
+        platform TEXT NOT NULL,
+        redirect_uri TEXT NOT NULL,
+        encrypted_code_verifier TEXT,
+        code_verifier_iv TEXT,
+        code_verifier_auth_tag TEXT,
+        key_version INTEGER NOT NULL DEFAULT 1,
+        expected_scopes TEXT NOT NULL,
+        session_cookie_hash TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        consumed_at TEXT,
+        created_at TEXT NOT NULL
+      );
+    `);
+
+    // 3. Backward-compatible column evolution for existing databases
+    const credCols = sqlite.prepare('PRAGMA table_info(oauth_credentials)').all() as Array<{ name: string }>;
+    if (credCols.length > 0) {
+      if (!credCols.some((col) => col.name === 'lease_owner')) {
+        sqlite.exec('ALTER TABLE oauth_credentials ADD COLUMN lease_owner TEXT;');
+      }
+      if (!credCols.some((col) => col.name === 'lease_expires_at')) {
+        sqlite.exec('ALTER TABLE oauth_credentials ADD COLUMN lease_expires_at TEXT;');
+      }
+      if (!credCols.some((col) => col.name === 'lease_purpose')) {
+        sqlite.exec('ALTER TABLE oauth_credentials ADD COLUMN lease_purpose TEXT;');
+      }
+      if (!credCols.some((col) => col.name === 'revocation_attempts')) {
+        sqlite.exec('ALTER TABLE oauth_credentials ADD COLUMN revocation_attempts INTEGER NOT NULL DEFAULT 0;');
+      }
+      if (!credCols.some((col) => col.name === 'revocation_last_error')) {
+        sqlite.exec('ALTER TABLE oauth_credentials ADD COLUMN revocation_last_error TEXT;');
+      }
+      if (!credCols.some((col) => col.name === 'requires_interactive_renewal')) {
+        sqlite.exec('ALTER TABLE oauth_credentials ADD COLUMN requires_interactive_renewal INTEGER NOT NULL DEFAULT 0;');
+      }
+    }
+
+    const flowCols = sqlite.prepare('PRAGMA table_info(oauth_flow_sessions)').all() as Array<{ name: string }>;
+    if (flowCols.length > 0) {
+      if (!flowCols.some((col) => col.name === 'key_version')) {
+        sqlite.exec('ALTER TABLE oauth_flow_sessions ADD COLUMN key_version INTEGER NOT NULL DEFAULT 1;');
+      }
+    }
+
+    // 4. Ensure all indexes exist idempotently
+    sqlite.exec(`
+      CREATE INDEX IF NOT EXISTS oauth_creds_ws_platform_status_idx ON oauth_credentials (workspace_id, platform, status);
+      CREATE INDEX IF NOT EXISTS oauth_creds_status_idx ON oauth_credentials (status);
+      CREATE INDEX IF NOT EXISTS oauth_creds_expires_at_idx ON oauth_credentials (expires_at);
+      CREATE UNIQUE INDEX IF NOT EXISTS oauth_creds_ws_platform_account_uniq_idx ON oauth_credentials (workspace_id, platform, account_reference);
+
+      CREATE INDEX IF NOT EXISTS oauth_sessions_workspace_idx ON oauth_flow_sessions (workspace_id);
+      CREATE INDEX IF NOT EXISTS oauth_sessions_expires_idx ON oauth_flow_sessions (expires_at);
+      CREATE INDEX IF NOT EXISTS oauth_sessions_principal_idx ON oauth_flow_sessions (workspace_id, principal_subject);
+    `);
+
+    // 5. Version tracking via PRAGMA user_version
+    const currentVersionRow = sqlite.prepare('PRAGMA user_version').get() as { user_version: number };
+    if (!currentVersionRow || currentVersionRow.user_version < 59) {
+      sqlite.exec('PRAGMA user_version = 59;');
+    }
+  });
+
+  migrateOAuth.immediate();
+
+  // Step 60: Unit 5D-3 OAuth Credential Lifecycle, Proactive Refresh & Durable Revocation
+  const migrateStep60 = sqlite.transaction(() => {
+    // 1. Ensure oauth_revocation_jobs table exists
+    sqlite.exec(`
+      CREATE TABLE IF NOT EXISTS oauth_revocation_jobs (
+        id TEXT PRIMARY KEY,
+        credential_id TEXT NOT NULL REFERENCES oauth_credentials(id) ON DELETE CASCADE,
+        workspace_id TEXT NOT NULL,
+        platform TEXT NOT NULL,
+        account_reference TEXT NOT NULL,
+        expected_credential_version INTEGER NOT NULL,
+        encrypted_token_to_revoke TEXT NOT NULL,
+        token_iv TEXT NOT NULL,
+        token_auth_tag TEXT NOT NULL,
+        token_key_version INTEGER NOT NULL DEFAULT 1,
+        token_type TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'PENDING',
+        attempts INTEGER NOT NULL DEFAULT 0,
+        max_attempts INTEGER NOT NULL DEFAULT 5,
+        next_retry_at TEXT NOT NULL,
+        last_error TEXT,
+        lease_owner TEXT,
+        lease_expires_at TEXT,
+        lease_token INTEGER NOT NULL DEFAULT 0,
+        terminal_retention_until TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+    `);
+
+    // 2. Backward-compatible column evolution for existing databases
+    const credCols = sqlite.prepare('PRAGMA table_info(oauth_credentials)').all() as Array<{ name: string }>;
+    if (credCols.length > 0) {
+      if (!credCols.some((col) => col.name === 'terminal_retention_until')) {
+        sqlite.exec('ALTER TABLE oauth_credentials ADD COLUMN terminal_retention_until TEXT;');
+      }
+    }
+
+    const jobCols = sqlite.prepare('PRAGMA table_info(oauth_revocation_jobs)').all() as Array<{ name: string }>;
+    if (jobCols.length > 0) {
+      if (!jobCols.some((col) => col.name === 'lease_token')) {
+        sqlite.exec('ALTER TABLE oauth_revocation_jobs ADD COLUMN lease_token INTEGER NOT NULL DEFAULT 0;');
+      }
+      if (!jobCols.some((col) => col.name === 'terminal_retention_until')) {
+        sqlite.exec('ALTER TABLE oauth_revocation_jobs ADD COLUMN terminal_retention_until TEXT;');
+      }
+    }
+
+    // 3. Ensure indexes exist idempotently
+    sqlite.exec(`
+      CREATE INDEX IF NOT EXISTS oauth_rev_jobs_status_next_retry_idx ON oauth_revocation_jobs (status, next_retry_at);
+      CREATE INDEX IF NOT EXISTS oauth_rev_jobs_ws_account_idx ON oauth_revocation_jobs (workspace_id, account_reference);
+      CREATE INDEX IF NOT EXISTS oauth_rev_jobs_credential_idx ON oauth_revocation_jobs (credential_id);
+      CREATE INDEX IF NOT EXISTS oauth_credentials_refresh_lease_idx ON oauth_credentials (status, lease_expires_at);
+    `);
+
+    // 4. Version tracking via PRAGMA user_version = 60
+    const currentVersionRow = sqlite.prepare('PRAGMA user_version').get() as { user_version: number };
+    if (!currentVersionRow || currentVersionRow.user_version < 60) {
+      sqlite.exec('PRAGMA user_version = 60;');
+    }
+  });
+
+  migrateStep60.immediate();
+
+  // Step 61: AI Video Editing V1 Milestone 1 (Workspace Memberships, Draft Ownership, Video Projects/Jobs/Events)
+  const UTC_GLOB = '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9]Z';
+  const migrateVideoEditingV1 = sqlite.transaction(() => {
+    const now = new Date().toISOString();
+
+    // 1. Durable Workspace Memberships
+    sqlite.exec(`
+      CREATE TABLE IF NOT EXISTS workspace_memberships (
+        workspace_id TEXT NOT NULL,
+        principal_subject TEXT NOT NULL,
+        role TEXT NOT NULL CHECK (role IN ('OWNER', 'ADMIN', 'OPERATOR', 'VIEWER')),
+        is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+        created_at TEXT NOT NULL CHECK (created_at GLOB '${UTC_GLOB}'),
+        updated_at TEXT NOT NULL CHECK (updated_at GLOB '${UTC_GLOB}'),
+        PRIMARY KEY (workspace_id, principal_subject)
+      );
+      CREATE INDEX IF NOT EXISTS workspace_memberships_subject_idx
+        ON workspace_memberships(principal_subject, is_active);
+    `);
+
+    // 2. Idempotent Bootstrap for Fixed API-Key Principals ('default' workspace only)
+    const bootstrapStmt = sqlite.prepare(`
+      INSERT OR IGNORE INTO workspace_memberships (
+        workspace_id, principal_subject, role, is_active, created_at, updated_at
+      ) VALUES
+        ('default', 'admin_operator', 'ADMIN', 1, @now, @now),
+        ('default', 'human_operator', 'OPERATOR', 1, @now, @now),
+        ('default', 'readonly_viewer', 'VIEWER', 1, @now, @now);
+    `);
+    bootstrapStmt.run({ now });
+
+    // 3. Content Drafts Workspace Ownership (backward-compatible nullable column)
+    const contentDraftCols = sqlite.prepare('PRAGMA table_info(content_drafts)').all() as Array<{ name: string }>;
+    if (contentDraftCols.length > 0 && !contentDraftCols.some((col) => col.name === 'workspace_id')) {
+      sqlite.exec('ALTER TABLE content_drafts ADD COLUMN workspace_id TEXT;');
+    }
+    sqlite.exec('CREATE INDEX IF NOT EXISTS content_drafts_workspace_idx ON content_drafts(workspace_id);');
+
+    // 4. Video Projects
+    sqlite.exec(`
+      CREATE TABLE IF NOT EXISTS video_projects (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        content_draft_id TEXT REFERENCES content_drafts(id) ON DELETE SET NULL,
+        title TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'DRAFT' CHECK (status IN ('DRAFT', 'READY', 'ARCHIVED')),
+        version INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1),
+        created_by TEXT NOT NULL,
+        metadata_json TEXT,
+        created_at TEXT NOT NULL CHECK (created_at GLOB '${UTC_GLOB}'),
+        updated_at TEXT NOT NULL CHECK (updated_at GLOB '${UTC_GLOB}'),
+        UNIQUE (id, workspace_id)
+      );
+      CREATE INDEX IF NOT EXISTS video_projects_ws_status_idx ON video_projects(workspace_id, status);
+      CREATE INDEX IF NOT EXISTS video_projects_draft_idx ON video_projects(content_draft_id);
+    `);
+
+    // 5. Video Editing Jobs (composite FK + retry-counter & lease-epoch CHECK invariants)
+    sqlite.exec(`
+      CREATE TABLE IF NOT EXISTS video_editing_jobs (
+        id TEXT PRIMARY KEY,
+        video_project_id TEXT NOT NULL,
+        workspace_id TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'QUEUED'
+          CHECK (status IN ('QUEUED', 'RUNNING', 'RETRY_WAIT', 'COMPLETED', 'FAILED', 'CANCELLED')),
+        idempotency_key TEXT NOT NULL,
+        request_hash TEXT NOT NULL,
+        attempt_count INTEGER NOT NULL DEFAULT 0 CHECK (attempt_count >= 0),
+        max_attempts INTEGER NOT NULL DEFAULT 5 CHECK (max_attempts > 0),
+        total_attempts INTEGER NOT NULL DEFAULT 0,
+        retry_generation INTEGER NOT NULL DEFAULT 0 CHECK (retry_generation >= 0),
+        lease_owner TEXT,
+        lease_expires_at TEXT CHECK (lease_expires_at IS NULL OR lease_expires_at GLOB '${UTC_GLOB}'),
+        lease_epoch INTEGER NOT NULL DEFAULT 0 CHECK (lease_epoch >= 0),
+        version INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1),
+        available_at TEXT NOT NULL CHECK (available_at GLOB '${UTC_GLOB}'),
+        started_at TEXT CHECK (started_at IS NULL OR started_at GLOB '${UTC_GLOB}'),
+        completed_at TEXT CHECK (completed_at IS NULL OR completed_at GLOB '${UTC_GLOB}'),
+        last_error_code TEXT,
+        created_at TEXT NOT NULL CHECK (created_at GLOB '${UTC_GLOB}'),
+        updated_at TEXT NOT NULL CHECK (updated_at GLOB '${UTC_GLOB}'),
+        CHECK (attempt_count <= max_attempts),
+        CHECK (total_attempts >= attempt_count),
+        UNIQUE (video_project_id, idempotency_key),
+        UNIQUE (id, workspace_id),
+        FOREIGN KEY (video_project_id, workspace_id)
+          REFERENCES video_projects(id, workspace_id) ON DELETE CASCADE
+      );
+      CREATE INDEX IF NOT EXISTS video_jobs_status_available_idx ON video_editing_jobs(status, available_at);
+      CREATE INDEX IF NOT EXISTS video_jobs_status_lease_idx ON video_editing_jobs(status, lease_expires_at);
+      CREATE INDEX IF NOT EXISTS video_jobs_ws_created_idx ON video_editing_jobs(workspace_id, created_at);
+    `);
+
+    // 6. Video Editing Job Audit Events
+    sqlite.exec(`
+      CREATE TABLE IF NOT EXISTS video_editing_job_events (
+        id TEXT PRIMARY KEY,
+        job_id TEXT NOT NULL,
+        workspace_id TEXT NOT NULL,
+        event_type TEXT NOT NULL,
+        actor_subject TEXT NOT NULL,
+        retry_generation INTEGER NOT NULL CHECK (retry_generation >= 0),
+        previous_status TEXT NOT NULL CHECK (previous_status IN ('QUEUED', 'RUNNING', 'RETRY_WAIT', 'COMPLETED', 'FAILED', 'CANCELLED')),
+        new_status TEXT NOT NULL CHECK (new_status IN ('QUEUED', 'RUNNING', 'RETRY_WAIT', 'COMPLETED', 'FAILED', 'CANCELLED')),
+        created_at TEXT NOT NULL CHECK (created_at GLOB '${UTC_GLOB}'),
+        FOREIGN KEY (job_id, workspace_id)
+          REFERENCES video_editing_jobs(id, workspace_id) ON DELETE CASCADE
+      );
+      CREATE INDEX IF NOT EXISTS video_job_events_job_idx ON video_editing_job_events(job_id, created_at);
+    `);
+
+    // 7. Database-Level Ownership & Immutability Triggers
+    sqlite.exec(`
+      CREATE TRIGGER IF NOT EXISTS trg_video_projects_draft_ownership_insert
+      BEFORE INSERT ON video_projects
+      WHEN NEW.content_draft_id IS NOT NULL
+      BEGIN
+        SELECT CASE
+          WHEN NOT EXISTS (
+            SELECT 1 FROM content_drafts
+            WHERE id = NEW.content_draft_id
+              AND workspace_id IS NOT NULL
+              AND workspace_id = NEW.workspace_id
+          )
+          THEN RAISE(ABORT, 'INVALID_DRAFT_WORKSPACE_OWNERSHIP')
+        END;
+      END;
+
+      CREATE TRIGGER IF NOT EXISTS trg_video_projects_draft_ownership_update
+      BEFORE UPDATE OF content_draft_id, workspace_id ON video_projects
+      WHEN NEW.content_draft_id IS NOT NULL
+      BEGIN
+        SELECT CASE
+          WHEN NOT EXISTS (
+            SELECT 1 FROM content_drafts
+            WHERE id = NEW.content_draft_id
+              AND workspace_id IS NOT NULL
+              AND workspace_id = NEW.workspace_id
+          )
+          THEN RAISE(ABORT, 'INVALID_DRAFT_WORKSPACE_OWNERSHIP')
+        END;
+      END;
+
+      CREATE TRIGGER IF NOT EXISTS trg_video_projects_immutable_workspace
+      BEFORE UPDATE OF workspace_id ON video_projects
+      WHEN NEW.workspace_id != OLD.workspace_id
+      BEGIN
+        SELECT RAISE(ABORT, 'VIDEO_PROJECT_WORKSPACE_ID_IS_IMMUTABLE');
+      END;
+
+      CREATE TRIGGER IF NOT EXISTS trg_content_drafts_prevent_orphaned_project_link
+      BEFORE UPDATE OF workspace_id ON content_drafts
+      WHEN EXISTS (
+        SELECT 1 FROM video_projects
+        WHERE content_draft_id = OLD.id
+          AND (NEW.workspace_id IS NULL OR NEW.workspace_id != workspace_id)
+      )
+      BEGIN
+        SELECT RAISE(ABORT, 'CANNOT_CHANGE_DRAFT_WORKSPACE_WHILE_LINKED_TO_VIDEO_PROJECT');
+      END;
+    `);
+
+    // 8. Version tracking via PRAGMA user_version = 61
+    const v61Row = sqlite.prepare('PRAGMA user_version').get() as { user_version: number };
+    if (!v61Row || v61Row.user_version < 61) {
+      sqlite.exec('PRAGMA user_version = 61;');
+    }
+  });
+
+  migrateVideoEditingV1.immediate();
+
+  // Step 62: AI Video Editing V1 M4.1 (Workspace Quotas, Media Assets, Project-Asset Links, Append-Only Asset Events)
+  const rawMaxBytes = options?.defaultWorkspaceMaxTotalBytes ?? 262_144_000;
+  const defaultMaxTotalBytes =
+    Number.isInteger(rawMaxBytes) && rawMaxBytes > 0 ? rawMaxBytes : 262_144_000;
+  const rawMaxConcurrent = options?.defaultWorkspaceMaxConcurrentUploads ?? 2;
+  const defaultMaxConcurrentUploads =
+    Number.isInteger(rawMaxConcurrent) && rawMaxConcurrent > 0 ? rawMaxConcurrent : 2;
+
+  const migrateMediaAssetsM41 = sqlite.transaction(() => {
+    const now = new Date().toISOString();
+
+    // 1. Workspace Storage Quotas (finite limits + aggregate-checked accounting)
+    sqlite.exec(`
+      CREATE TABLE IF NOT EXISTS workspace_storage_quotas (
+        workspace_id TEXT PRIMARY KEY,
+        max_total_bytes INTEGER NOT NULL CHECK (max_total_bytes > 0),
+        used_bytes INTEGER NOT NULL DEFAULT 0 CHECK (used_bytes >= 0),
+        reserved_bytes INTEGER NOT NULL DEFAULT 0 CHECK (reserved_bytes >= 0),
+        max_concurrent_uploads INTEGER NOT NULL DEFAULT 2 CHECK (max_concurrent_uploads >= 1),
+        active_uploads INTEGER NOT NULL DEFAULT 0 CHECK (active_uploads >= 0),
+        created_at TEXT NOT NULL CHECK (created_at GLOB '${UTC_GLOB}'),
+        updated_at TEXT NOT NULL CHECK (updated_at GLOB '${UTC_GLOB}'),
+        CHECK (used_bytes + reserved_bytes <= max_total_bytes),
+        CHECK (active_uploads <= max_concurrent_uploads)
+      );
+    `);
+
+    // 2. Idempotent Backfill for Existing Workspaces (including 'default')
+    const tableExistsStmt = sqlite.prepare(
+      `SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?;`
+    );
+    const workspaceSources: string[] = [`SELECT 'default' AS workspace_id`];
+    if (tableExistsStmt.get('workspace_memberships')) {
+      workspaceSources.push(`SELECT workspace_id FROM workspace_memberships`);
+    }
+    if (tableExistsStmt.get('video_projects')) {
+      workspaceSources.push(`SELECT workspace_id FROM video_projects`);
+    }
+    if (tableExistsStmt.get('oauth_credentials')) {
+      workspaceSources.push(`SELECT workspace_id FROM oauth_credentials`);
+    }
+    if (tableExistsStmt.get('oauth_flow_sessions')) {
+      workspaceSources.push(`SELECT workspace_id FROM oauth_flow_sessions`);
+    }
+    if (tableExistsStmt.get('oauth_revocation_jobs')) {
+      workspaceSources.push(`SELECT workspace_id FROM oauth_revocation_jobs`);
+    }
+    if (tableExistsStmt.get('content_drafts')) {
+      workspaceSources.push(
+        `SELECT workspace_id FROM content_drafts WHERE workspace_id IS NOT NULL`
+      );
+    }
+
+    const backfillSql = `
+      INSERT OR IGNORE INTO workspace_storage_quotas (
+        workspace_id, max_total_bytes, used_bytes, reserved_bytes,
+        max_concurrent_uploads, active_uploads, created_at, updated_at
+      )
+      SELECT DISTINCT src.workspace_id, @maxTotalBytes, 0, 0, @maxConcurrentUploads, 0, @now, @now
+      FROM (${workspaceSources.join(' UNION ')}) src
+      WHERE src.workspace_id IS NOT NULL AND TRIM(src.workspace_id) != '';
+    `;
+    sqlite.prepare(backfillSql).run({
+      maxTotalBytes: defaultMaxTotalBytes,
+      maxConcurrentUploads: defaultMaxConcurrentUploads,
+      now,
+    });
+
+    // 3. Durable Media Assets (upload fencing, storage-state pairing, quota accounting & tombstones)
+    sqlite.exec(`
+      CREATE TABLE IF NOT EXISTS media_assets (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'UPLOAD_INITIATED'
+          CHECK (status IN (
+            'UPLOAD_INITIATED',
+            'UPLOAD_IN_PROGRESS',
+            'UPLOAD_COMPLETED',
+            'VALIDATION_PENDING',
+            'VALIDATING',
+            'VALIDATED',
+            'REJECTED',
+            'EXPIRED',
+            'DELETION_REQUESTED',
+            'DELETED'
+          )),
+        storage_state TEXT NOT NULL DEFAULT 'NONE'
+          CHECK (storage_state IN ('NONE', 'STAGING', 'COMMITTED', 'DELETION_PENDING', 'DELETED')),
+        media_kind TEXT NOT NULL CHECK (media_kind IN ('VIDEO', 'AUDIO', 'IMAGE')),
+        original_filename TEXT NOT NULL,
+        declared_mime_type TEXT NOT NULL,
+        detected_mime_type TEXT,
+        staging_key TEXT,
+        storage_key TEXT,
+        sha256_hex TEXT,
+        expected_size_bytes INTEGER NOT NULL CHECK (expected_size_bytes > 0),
+        actual_size_bytes INTEGER CHECK (actual_size_bytes IS NULL OR actual_size_bytes > 0),
+        quota_reserved_bytes INTEGER NOT NULL DEFAULT 0 CHECK (quota_reserved_bytes >= 0),
+        quota_used_bytes INTEGER NOT NULL DEFAULT 0 CHECK (quota_used_bytes >= 0),
+        upload_slot_held INTEGER NOT NULL DEFAULT 0 CHECK (upload_slot_held IN (0, 1)),
+        idempotency_key TEXT NOT NULL,
+        request_hash TEXT NOT NULL,
+        writer_instance_id TEXT,
+        upload_attempt_token TEXT,
+        upload_version INTEGER NOT NULL DEFAULT 1 CHECK (upload_version >= 1),
+        active_writer_version INTEGER CHECK (active_writer_version IS NULL OR active_writer_version >= 1),
+        upload_expires_at TEXT NOT NULL CHECK (upload_expires_at GLOB '${UTC_GLOB}'),
+        validation_epoch INTEGER NOT NULL DEFAULT 0 CHECK (validation_epoch >= 0),
+        validation_attempts INTEGER NOT NULL DEFAULT 0 CHECK (validation_attempts >= 0),
+        validation_lease_expires_at TEXT CHECK (validation_lease_expires_at IS NULL OR validation_lease_expires_at GLOB '${UTC_GLOB}'),
+        metadata_json TEXT,
+        rejection_reason TEXT,
+        object_deleted_at TEXT CHECK (object_deleted_at IS NULL OR object_deleted_at GLOB '${UTC_GLOB}'),
+        created_by TEXT NOT NULL,
+        created_at TEXT NOT NULL CHECK (created_at GLOB '${UTC_GLOB}'),
+        updated_at TEXT NOT NULL CHECK (updated_at GLOB '${UTC_GLOB}'),
+        UNIQUE (workspace_id, idempotency_key),
+        UNIQUE (id, workspace_id),
+        FOREIGN KEY (workspace_id) REFERENCES workspace_storage_quotas(workspace_id) ON DELETE RESTRICT,
+        CHECK (
+          (status = 'UPLOAD_INITIATED'   AND storage_state = 'NONE'             AND quota_reserved_bytes > 0 AND quota_used_bytes = 0 AND upload_slot_held = 0) OR
+          (status = 'UPLOAD_IN_PROGRESS' AND storage_state = 'STAGING'          AND quota_reserved_bytes > 0 AND quota_used_bytes = 0 AND upload_slot_held = 1) OR
+          (status = 'UPLOAD_COMPLETED'   AND storage_state = 'COMMITTED'        AND quota_reserved_bytes = 0 AND quota_used_bytes > 0 AND upload_slot_held = 0) OR
+          (status = 'VALIDATION_PENDING' AND storage_state = 'COMMITTED'        AND quota_reserved_bytes = 0 AND quota_used_bytes > 0 AND upload_slot_held = 0) OR
+          (status = 'VALIDATING'         AND storage_state = 'COMMITTED'        AND quota_reserved_bytes = 0 AND quota_used_bytes > 0 AND upload_slot_held = 0) OR
+          (status = 'VALIDATED'          AND storage_state = 'COMMITTED'        AND quota_reserved_bytes = 0 AND quota_used_bytes > 0 AND upload_slot_held = 0) OR
+          (status = 'REJECTED'           AND storage_state = 'DELETION_PENDING' AND quota_reserved_bytes = 0 AND quota_used_bytes > 0 AND upload_slot_held = 0) OR
+          (status = 'REJECTED'           AND storage_state = 'DELETED'          AND quota_reserved_bytes = 0 AND quota_used_bytes = 0 AND upload_slot_held = 0) OR
+          (status = 'EXPIRED'            AND storage_state = 'DELETION_PENDING' AND quota_reserved_bytes > 0 AND quota_used_bytes = 0 AND upload_slot_held = 0) OR
+          (status = 'EXPIRED'            AND storage_state = 'DELETED'          AND quota_reserved_bytes = 0 AND quota_used_bytes = 0 AND upload_slot_held = 0) OR
+          (status = 'DELETION_REQUESTED' AND storage_state = 'DELETION_PENDING' AND upload_slot_held = 0 AND ((quota_used_bytes > 0 AND quota_reserved_bytes = 0) OR (quota_reserved_bytes > 0 AND quota_used_bytes = 0))) OR
+          (status = 'DELETED'            AND storage_state = 'DELETED'          AND quota_reserved_bytes = 0 AND quota_used_bytes = 0 AND upload_slot_held = 0)
+        )
+      );
+      CREATE INDEX IF NOT EXISTS media_assets_ws_status_idx ON media_assets(workspace_id, status);
+      CREATE INDEX IF NOT EXISTS media_assets_expiry_idx ON media_assets(status, upload_expires_at);
+      CREATE INDEX IF NOT EXISTS media_assets_storage_purge_idx ON media_assets(storage_state, status);
+      CREATE INDEX IF NOT EXISTS media_assets_validation_lease_idx ON media_assets(status, validation_lease_expires_at);
+    `);
+
+    // 4. Project-to-Asset Links (composite workspace FKs)
+    sqlite.exec(`
+      CREATE TABLE IF NOT EXISTS video_project_assets (
+        video_project_id TEXT NOT NULL,
+        asset_id TEXT NOT NULL,
+        workspace_id TEXT NOT NULL,
+        role TEXT NOT NULL DEFAULT 'SOURCE'
+          CHECK (role IN ('SOURCE', 'AUDIO_TRACK', 'OVERLAY_IMAGE', 'SUBTITLE_TRACK')),
+        sort_order INTEGER NOT NULL DEFAULT 0 CHECK (sort_order >= 0),
+        created_at TEXT NOT NULL CHECK (created_at GLOB '${UTC_GLOB}'),
+        PRIMARY KEY (video_project_id, asset_id),
+        FOREIGN KEY (video_project_id, workspace_id)
+          REFERENCES video_projects(id, workspace_id) ON DELETE CASCADE,
+        FOREIGN KEY (asset_id, workspace_id)
+          REFERENCES media_assets(id, workspace_id) ON DELETE RESTRICT
+      );
+      CREATE INDEX IF NOT EXISTS video_project_assets_ws_proj_idx
+        ON video_project_assets(workspace_id, video_project_id, sort_order);
+      CREATE INDEX IF NOT EXISTS video_project_assets_ws_asset_idx
+        ON video_project_assets(workspace_id, asset_id);
+    `);
+
+    // 5. Append-Only Media Asset Audit Events (ON DELETE RESTRICT + immutability triggers)
+    sqlite.exec(`
+      CREATE TABLE IF NOT EXISTS media_asset_events (
+        id TEXT PRIMARY KEY,
+        asset_id TEXT NOT NULL,
+        workspace_id TEXT NOT NULL,
+        event_type TEXT NOT NULL,
+        actor_subject TEXT NOT NULL,
+        upload_version INTEGER NOT NULL CHECK (upload_version >= 1),
+        previous_status TEXT CHECK (previous_status IS NULL OR previous_status IN (
+          'UPLOAD_INITIATED',
+          'UPLOAD_IN_PROGRESS',
+          'UPLOAD_COMPLETED',
+          'VALIDATION_PENDING',
+          'VALIDATING',
+          'VALIDATED',
+          'REJECTED',
+          'EXPIRED',
+          'DELETION_REQUESTED',
+          'DELETED'
+        )),
+        new_status TEXT NOT NULL CHECK (new_status IN (
+          'UPLOAD_INITIATED',
+          'UPLOAD_IN_PROGRESS',
+          'UPLOAD_COMPLETED',
+          'VALIDATION_PENDING',
+          'VALIDATING',
+          'VALIDATED',
+          'REJECTED',
+          'EXPIRED',
+          'DELETION_REQUESTED',
+          'DELETED'
+        )),
+        previous_storage_state TEXT CHECK (previous_storage_state IS NULL OR previous_storage_state IN (
+          'NONE', 'STAGING', 'COMMITTED', 'DELETION_PENDING', 'DELETED'
+        )),
+        new_storage_state TEXT NOT NULL CHECK (new_storage_state IN (
+          'NONE', 'STAGING', 'COMMITTED', 'DELETION_PENDING', 'DELETED'
+        )),
+        details_json TEXT,
+        created_at TEXT NOT NULL CHECK (created_at GLOB '${UTC_GLOB}'),
+        FOREIGN KEY (asset_id, workspace_id)
+          REFERENCES media_assets(id, workspace_id) ON DELETE RESTRICT
+      );
+      CREATE INDEX IF NOT EXISTS media_asset_events_ws_asset_idx
+        ON media_asset_events(workspace_id, asset_id, created_at);
+    `);
+
+    // 6. Database-Level Immutability, Tombstone, Quota-Parity & Link Triggers
+    sqlite.exec(`
+      CREATE TRIGGER IF NOT EXISTS trg_workspace_storage_quotas_init_zero
+      BEFORE INSERT ON workspace_storage_quotas
+      WHEN NEW.used_bytes != 0 OR NEW.reserved_bytes != 0 OR NEW.active_uploads != 0
+      BEGIN
+        SELECT RAISE(ABORT, 'WORKSPACE_QUOTA_INITIAL_COUNTERS_MUST_BE_ZERO');
+      END;
+
+      CREATE TRIGGER IF NOT EXISTS trg_workspace_storage_quotas_parity_guard
+      BEFORE UPDATE OF reserved_bytes, used_bytes, active_uploads ON workspace_storage_quotas
+      WHEN NEW.reserved_bytes != (
+          SELECT COALESCE(SUM(quota_reserved_bytes), 0) FROM media_assets WHERE workspace_id = NEW.workspace_id
+        )
+        OR NEW.used_bytes != (
+          SELECT COALESCE(SUM(quota_used_bytes), 0) FROM media_assets WHERE workspace_id = NEW.workspace_id
+        )
+        OR NEW.active_uploads != (
+          SELECT COALESCE(SUM(upload_slot_held), 0) FROM media_assets WHERE workspace_id = NEW.workspace_id
+        )
+      BEGIN
+        SELECT RAISE(ABORT, 'WORKSPACE_QUOTA_AGGREGATE_PARITY_VIOLATION');
+      END;
+
+      CREATE TRIGGER IF NOT EXISTS trg_media_assets_immutable_workspace
+      BEFORE UPDATE OF workspace_id ON media_assets
+      WHEN NEW.workspace_id != OLD.workspace_id
+      BEGIN
+        SELECT RAISE(ABORT, 'MEDIA_ASSET_WORKSPACE_ID_IS_IMMUTABLE');
+      END;
+
+      CREATE TRIGGER IF NOT EXISTS trg_media_assets_prevent_hard_delete
+      BEFORE DELETE ON media_assets
+      BEGIN
+        SELECT RAISE(ABORT, 'MEDIA_ASSETS_CANNOT_BE_HARD_DELETED');
+      END;
+
+      CREATE TRIGGER IF NOT EXISTS trg_media_assets_deleted_terminal
+      BEFORE UPDATE ON media_assets
+      WHEN OLD.status = 'DELETED'
+        AND (
+          NEW.status != 'DELETED'
+          OR NEW.storage_state != 'DELETED'
+          OR NEW.quota_reserved_bytes != 0
+          OR NEW.quota_used_bytes != 0
+          OR NEW.upload_slot_held != 0
+        )
+      BEGIN
+        SELECT RAISE(ABORT, 'DELETED_MEDIA_ASSET_IS_TERMINAL');
+      END;
+
+      CREATE TRIGGER IF NOT EXISTS trg_media_asset_events_immutable_update
+      BEFORE UPDATE ON media_asset_events
+      BEGIN
+        SELECT RAISE(ABORT, 'MEDIA_ASSET_EVENTS_ARE_IMMUTABLE');
+      END;
+
+      CREATE TRIGGER IF NOT EXISTS trg_media_asset_events_immutable_delete
+      BEFORE DELETE ON media_asset_events
+      BEGIN
+        SELECT RAISE(ABORT, 'MEDIA_ASSET_EVENTS_CANNOT_BE_DELETED');
+      END;
+
+      CREATE TRIGGER IF NOT EXISTS trg_video_project_assets_link_guard_insert
+      BEFORE INSERT ON video_project_assets
+      BEGIN
+        SELECT CASE
+          WHEN NOT EXISTS (
+            SELECT 1 FROM video_projects vp
+            WHERE vp.id = NEW.video_project_id
+              AND vp.workspace_id = NEW.workspace_id
+              AND vp.status != 'ARCHIVED'
+          )
+          THEN RAISE(ABORT, 'INVALID_OR_ARCHIVED_VIDEO_PROJECT_FOR_ASSET_LINK')
+          WHEN NOT EXISTS (
+            SELECT 1 FROM media_assets ma
+            WHERE ma.id = NEW.asset_id
+              AND ma.workspace_id = NEW.workspace_id
+              AND ma.status = 'VALIDATED'
+              AND ma.storage_state = 'COMMITTED'
+          )
+          THEN RAISE(ABORT, 'MEDIA_ASSET_MUST_BE_VALIDATED_TO_LINK')
+        END;
+      END;
+
+      CREATE TRIGGER IF NOT EXISTS trg_video_project_assets_link_guard_update
+      BEFORE UPDATE OF video_project_id, asset_id, workspace_id ON video_project_assets
+      BEGIN
+        SELECT CASE
+          WHEN NOT EXISTS (
+            SELECT 1 FROM video_projects vp
+            WHERE vp.id = NEW.video_project_id
+              AND vp.workspace_id = NEW.workspace_id
+              AND vp.status != 'ARCHIVED'
+          )
+          THEN RAISE(ABORT, 'INVALID_OR_ARCHIVED_VIDEO_PROJECT_FOR_ASSET_LINK')
+          WHEN NOT EXISTS (
+            SELECT 1 FROM media_assets ma
+            WHERE ma.id = NEW.asset_id
+              AND ma.workspace_id = NEW.workspace_id
+              AND ma.status = 'VALIDATED'
+              AND ma.storage_state = 'COMMITTED'
+          )
+          THEN RAISE(ABORT, 'MEDIA_ASSET_MUST_BE_VALIDATED_TO_LINK')
+        END;
+      END;
+    `);
+
+    // 7. Version tracking via PRAGMA user_version = 62
+    const v62Row = sqlite.prepare('PRAGMA user_version').get() as { user_version: number };
+    if (!v62Row || v62Row.user_version < 62) {
+      sqlite.exec('PRAGMA user_version = 62;');
+    }
+  });
+
+  migrateMediaAssetsM41.immediate();
+
+  // Step 63: AI Video Editing V1 M4.2 (Asset-Level Quota Sync Triggers preventing direct-SQL drift)
+  const migrateMediaAssetsQuotaParityM42 = sqlite.transaction(() => {
+    const now = new Date().toISOString();
+
+    sqlite.exec(`
+      CREATE TRIGGER IF NOT EXISTS trg_media_assets_sync_quota_after_insert
+      AFTER INSERT ON media_assets
+      BEGIN
+        UPDATE workspace_storage_quotas
+        SET reserved_bytes = (
+              SELECT COALESCE(SUM(quota_reserved_bytes), 0)
+              FROM media_assets
+              WHERE workspace_id = NEW.workspace_id
+            ),
+            used_bytes = (
+              SELECT COALESCE(SUM(quota_used_bytes), 0)
+              FROM media_assets
+              WHERE workspace_id = NEW.workspace_id
+            ),
+            active_uploads = (
+              SELECT COALESCE(SUM(upload_slot_held), 0)
+              FROM media_assets
+              WHERE workspace_id = NEW.workspace_id
+            ),
+            updated_at = NEW.updated_at
+        WHERE workspace_id = NEW.workspace_id;
+      END;
+
+      CREATE TRIGGER IF NOT EXISTS trg_media_assets_sync_quota_after_update
+      AFTER UPDATE OF quota_reserved_bytes, quota_used_bytes, upload_slot_held, workspace_id ON media_assets
+      BEGIN
+        UPDATE workspace_storage_quotas
+        SET reserved_bytes = (
+              SELECT COALESCE(SUM(quota_reserved_bytes), 0)
+              FROM media_assets
+              WHERE workspace_id = NEW.workspace_id
+            ),
+            used_bytes = (
+              SELECT COALESCE(SUM(quota_used_bytes), 0)
+              FROM media_assets
+              WHERE workspace_id = NEW.workspace_id
+            ),
+            active_uploads = (
+              SELECT COALESCE(SUM(upload_slot_held), 0)
+              FROM media_assets
+              WHERE workspace_id = NEW.workspace_id
+            ),
+            updated_at = NEW.updated_at
+        WHERE workspace_id = NEW.workspace_id;
+      END;
+    `);
+
+    // Non-destructive reconciliation for any pre-existing v62 workspace quota drift
+    sqlite
+      .prepare(
+        `UPDATE workspace_storage_quotas
+         SET reserved_bytes = (
+               SELECT COALESCE(SUM(quota_reserved_bytes), 0)
+               FROM media_assets ma
+               WHERE ma.workspace_id = workspace_storage_quotas.workspace_id
+             ),
+             used_bytes = (
+               SELECT COALESCE(SUM(quota_used_bytes), 0)
+               FROM media_assets ma
+               WHERE ma.workspace_id = workspace_storage_quotas.workspace_id
+             ),
+             active_uploads = (
+               SELECT COALESCE(SUM(upload_slot_held), 0)
+               FROM media_assets ma
+               WHERE ma.workspace_id = workspace_storage_quotas.workspace_id
+             ),
+             updated_at = @now
+         WHERE reserved_bytes != (
+                 SELECT COALESCE(SUM(quota_reserved_bytes), 0)
+                 FROM media_assets ma
+                 WHERE ma.workspace_id = workspace_storage_quotas.workspace_id
+               )
+            OR used_bytes != (
+                 SELECT COALESCE(SUM(quota_used_bytes), 0)
+                 FROM media_assets ma
+                 WHERE ma.workspace_id = workspace_storage_quotas.workspace_id
+               )
+            OR active_uploads != (
+                 SELECT COALESCE(SUM(upload_slot_held), 0)
+                 FROM media_assets ma
+                 WHERE ma.workspace_id = workspace_storage_quotas.workspace_id
+               );`
+      )
+      .run({ now });
+
+    const v63Row = sqlite.prepare('PRAGMA user_version').get() as { user_version: number };
+    if (!v63Row || v63Row.user_version < 63) {
+      sqlite.exec('PRAGMA user_version = 63;');
+    }
+  });
+
+  migrateMediaAssetsQuotaParityM42.immediate();
+
+  // Step 64: AI Video Editing V1 M5.1 (EDL Revisions, Render Outputs & Combined Quota Parity)
+  const migrateVideoEdlAndRenderOutputsM51 = sqlite.transaction(() => {
+    const now = new Date().toISOString();
+
+    sqlite.exec(`
+      CREATE TABLE IF NOT EXISTS video_project_edls (
+        id TEXT PRIMARY KEY,
+        video_project_id TEXT NOT NULL,
+        workspace_id TEXT NOT NULL,
+        revision INTEGER NOT NULL CHECK (revision >= 1),
+        is_current INTEGER NOT NULL CHECK (is_current IN (0, 1)),
+        edl_json TEXT NOT NULL,
+        edl_hash TEXT NOT NULL,
+        created_by TEXT NOT NULL,
+        created_at TEXT NOT NULL CHECK (created_at GLOB '${UTC_GLOB}'),
+        UNIQUE (video_project_id, revision),
+        FOREIGN KEY (video_project_id, workspace_id)
+          REFERENCES video_projects(id, workspace_id) ON DELETE RESTRICT
+      );
+
+      CREATE UNIQUE INDEX IF NOT EXISTS video_project_edls_one_current_idx
+        ON video_project_edls(video_project_id)
+        WHERE is_current = 1;
+
+      CREATE INDEX IF NOT EXISTS video_project_edls_ws_proj_idx
+        ON video_project_edls(workspace_id, video_project_id, revision DESC);
+
+      CREATE TRIGGER IF NOT EXISTS trg_video_project_edls_immutable_content
+      BEFORE UPDATE OF id, video_project_id, workspace_id, revision, edl_json, edl_hash, created_by, created_at
+      ON video_project_edls
+      BEGIN
+        SELECT RAISE(ABORT, 'VIDEO_PROJECT_EDL_REVISIONS_ARE_IMMUTABLE');
+      END;
+
+      CREATE TRIGGER IF NOT EXISTS trg_video_project_edls_prevent_delete
+      BEFORE DELETE ON video_project_edls
+      BEGIN
+        SELECT RAISE(ABORT, 'VIDEO_PROJECT_EDL_REVISIONS_CANNOT_BE_DELETED');
+      END;
+
+      CREATE TABLE IF NOT EXISTS video_render_outputs (
+        id TEXT PRIMARY KEY,
+        video_project_id TEXT NOT NULL,
+        video_editing_job_id TEXT NOT NULL,
+        workspace_id TEXT NOT NULL,
+        edl_revision INTEGER NOT NULL CHECK (edl_revision >= 1),
+        compiler_version TEXT NOT NULL,
+        compiler_plan_hash TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('STAGING', 'COMMITTED', 'DELETION_PENDING', 'DELETED', 'FAILED')),
+        storage_key TEXT,
+        staging_key TEXT,
+        lease_epoch INTEGER NOT NULL CHECK (lease_epoch >= 0),
+        attempt_number INTEGER NOT NULL CHECK (attempt_number >= 1),
+        quota_reserved_bytes INTEGER NOT NULL CHECK (quota_reserved_bytes >= 0),
+        quota_used_bytes INTEGER NOT NULL CHECK (quota_used_bytes >= 0),
+        file_size_bytes INTEGER CHECK (file_size_bytes IS NULL OR file_size_bytes > 0),
+        sha256_hex TEXT,
+        duration_ms INTEGER CHECK (duration_ms IS NULL OR duration_ms > 0),
+        width INTEGER CHECK (width IS NULL OR width > 0),
+        height INTEGER CHECK (height IS NULL OR height > 0),
+        fps REAL CHECK (fps IS NULL OR fps > 0),
+        video_codec TEXT,
+        audio_codec TEXT,
+        object_deleted_at TEXT CHECK (object_deleted_at IS NULL OR object_deleted_at GLOB '${UTC_GLOB}'),
+        created_at TEXT NOT NULL CHECK (created_at GLOB '${UTC_GLOB}'),
+        updated_at TEXT NOT NULL CHECK (updated_at GLOB '${UTC_GLOB}'),
+        UNIQUE (video_editing_job_id, lease_epoch, attempt_number),
+        FOREIGN KEY (workspace_id)
+          REFERENCES workspace_storage_quotas(workspace_id) ON DELETE RESTRICT,
+        FOREIGN KEY (video_project_id, workspace_id)
+          REFERENCES video_projects(id, workspace_id) ON DELETE RESTRICT,
+        FOREIGN KEY (video_editing_job_id, workspace_id)
+          REFERENCES video_editing_jobs(id, workspace_id) ON DELETE RESTRICT,
+        CHECK (
+          (status = 'STAGING' AND quota_reserved_bytes > 0 AND quota_used_bytes = 0)
+          OR (status = 'COMMITTED' AND quota_reserved_bytes = 0 AND quota_used_bytes > 0)
+          OR (status = 'DELETION_PENDING' AND ((quota_reserved_bytes > 0 AND quota_used_bytes = 0) OR (quota_used_bytes > 0 AND quota_reserved_bytes = 0)))
+          OR (status IN ('DELETED', 'FAILED') AND quota_reserved_bytes = 0 AND quota_used_bytes = 0)
+        )
+      );
+
+      CREATE INDEX IF NOT EXISTS video_render_outputs_ws_proj_idx
+        ON video_render_outputs(workspace_id, video_project_id, created_at DESC);
+
+      CREATE INDEX IF NOT EXISTS video_render_outputs_job_idx
+        ON video_render_outputs(video_editing_job_id, workspace_id);
+
+      CREATE INDEX IF NOT EXISTS video_render_outputs_purge_idx
+        ON video_render_outputs(status, updated_at);
+
+      CREATE TRIGGER IF NOT EXISTS trg_video_render_outputs_prevent_hard_delete
+      BEFORE DELETE ON video_render_outputs
+      BEGIN
+        SELECT RAISE(ABORT, 'VIDEO_RENDER_OUTPUTS_CANNOT_BE_HARD_DELETED');
+      END;
+
+      CREATE TRIGGER IF NOT EXISTS trg_video_render_outputs_deleted_terminal
+      BEFORE UPDATE ON video_render_outputs
+      WHEN OLD.status = 'DELETED'
+        AND (
+          NEW.status != 'DELETED'
+          OR NEW.quota_reserved_bytes != 0
+          OR NEW.quota_used_bytes != 0
+        )
+      BEGIN
+        SELECT RAISE(ABORT, 'DELETED_VIDEO_RENDER_OUTPUT_IS_TERMINAL');
+      END;
+
+      -- Update quota parity guard and sync triggers to combine media_assets + video_render_outputs
+      DROP TRIGGER IF EXISTS trg_workspace_storage_quotas_parity_guard;
+      CREATE TRIGGER trg_workspace_storage_quotas_parity_guard
+      BEFORE UPDATE OF reserved_bytes, used_bytes, active_uploads ON workspace_storage_quotas
+      WHEN NEW.reserved_bytes != (
+          (SELECT COALESCE(SUM(quota_reserved_bytes), 0) FROM media_assets WHERE workspace_id = NEW.workspace_id)
+          + (SELECT COALESCE(SUM(quota_reserved_bytes), 0) FROM video_render_outputs WHERE workspace_id = NEW.workspace_id)
+        )
+        OR NEW.used_bytes != (
+          (SELECT COALESCE(SUM(quota_used_bytes), 0) FROM media_assets WHERE workspace_id = NEW.workspace_id)
+          + (SELECT COALESCE(SUM(quota_used_bytes), 0) FROM video_render_outputs WHERE workspace_id = NEW.workspace_id)
+        )
+        OR NEW.active_uploads != (
+          SELECT COALESCE(SUM(upload_slot_held), 0) FROM media_assets WHERE workspace_id = NEW.workspace_id
+        )
+      BEGIN
+        SELECT RAISE(ABORT, 'WORKSPACE_QUOTA_AGGREGATE_PARITY_VIOLATION');
+      END;
+
+      DROP TRIGGER IF EXISTS trg_media_assets_sync_quota_after_insert;
+      CREATE TRIGGER trg_media_assets_sync_quota_after_insert
+      AFTER INSERT ON media_assets
+      BEGIN
+        UPDATE workspace_storage_quotas
+        SET reserved_bytes = (
+              (SELECT COALESCE(SUM(quota_reserved_bytes), 0) FROM media_assets WHERE workspace_id = NEW.workspace_id)
+              + (SELECT COALESCE(SUM(quota_reserved_bytes), 0) FROM video_render_outputs WHERE workspace_id = NEW.workspace_id)
+            ),
+            used_bytes = (
+              (SELECT COALESCE(SUM(quota_used_bytes), 0) FROM media_assets WHERE workspace_id = NEW.workspace_id)
+              + (SELECT COALESCE(SUM(quota_used_bytes), 0) FROM video_render_outputs WHERE workspace_id = NEW.workspace_id)
+            ),
+            active_uploads = (
+              SELECT COALESCE(SUM(upload_slot_held), 0) FROM media_assets WHERE workspace_id = NEW.workspace_id
+            ),
+            updated_at = NEW.updated_at
+        WHERE workspace_id = NEW.workspace_id;
+      END;
+
+      DROP TRIGGER IF EXISTS trg_media_assets_sync_quota_after_update;
+      CREATE TRIGGER trg_media_assets_sync_quota_after_update
+      AFTER UPDATE OF quota_reserved_bytes, quota_used_bytes, upload_slot_held, workspace_id ON media_assets
+      BEGIN
+        UPDATE workspace_storage_quotas
+        SET reserved_bytes = (
+              (SELECT COALESCE(SUM(quota_reserved_bytes), 0) FROM media_assets WHERE workspace_id = NEW.workspace_id)
+              + (SELECT COALESCE(SUM(quota_reserved_bytes), 0) FROM video_render_outputs WHERE workspace_id = NEW.workspace_id)
+            ),
+            used_bytes = (
+              (SELECT COALESCE(SUM(quota_used_bytes), 0) FROM media_assets WHERE workspace_id = NEW.workspace_id)
+              + (SELECT COALESCE(SUM(quota_used_bytes), 0) FROM video_render_outputs WHERE workspace_id = NEW.workspace_id)
+            ),
+            active_uploads = (
+              SELECT COALESCE(SUM(upload_slot_held), 0) FROM media_assets WHERE workspace_id = NEW.workspace_id
+            ),
+            updated_at = NEW.updated_at
+        WHERE workspace_id = NEW.workspace_id;
+      END;
+
+      CREATE TRIGGER IF NOT EXISTS trg_video_render_outputs_sync_quota_after_insert
+      AFTER INSERT ON video_render_outputs
+      BEGIN
+        UPDATE workspace_storage_quotas
+        SET reserved_bytes = (
+              (SELECT COALESCE(SUM(quota_reserved_bytes), 0) FROM media_assets WHERE workspace_id = NEW.workspace_id)
+              + (SELECT COALESCE(SUM(quota_reserved_bytes), 0) FROM video_render_outputs WHERE workspace_id = NEW.workspace_id)
+            ),
+            used_bytes = (
+              (SELECT COALESCE(SUM(quota_used_bytes), 0) FROM media_assets WHERE workspace_id = NEW.workspace_id)
+              + (SELECT COALESCE(SUM(quota_used_bytes), 0) FROM video_render_outputs WHERE workspace_id = NEW.workspace_id)
+            ),
+            updated_at = NEW.updated_at
+        WHERE workspace_id = NEW.workspace_id;
+      END;
+
+      CREATE TRIGGER IF NOT EXISTS trg_video_render_outputs_sync_quota_after_update
+      AFTER UPDATE OF quota_reserved_bytes, quota_used_bytes, workspace_id ON video_render_outputs
+      BEGIN
+        UPDATE workspace_storage_quotas
+        SET reserved_bytes = (
+              (SELECT COALESCE(SUM(quota_reserved_bytes), 0) FROM media_assets WHERE workspace_id = NEW.workspace_id)
+              + (SELECT COALESCE(SUM(quota_reserved_bytes), 0) FROM video_render_outputs WHERE workspace_id = NEW.workspace_id)
+            ),
+            used_bytes = (
+              (SELECT COALESCE(SUM(quota_used_bytes), 0) FROM media_assets WHERE workspace_id = NEW.workspace_id)
+              + (SELECT COALESCE(SUM(quota_used_bytes), 0) FROM video_render_outputs WHERE workspace_id = NEW.workspace_id)
+            ),
+            updated_at = NEW.updated_at
+        WHERE workspace_id = NEW.workspace_id;
+      END;
+    `);
+
+    const v64Row = sqlite.prepare('PRAGMA user_version').get() as { user_version: number };
+    if (!v64Row || v64Row.user_version < 64) {
+      sqlite.exec('PRAGMA user_version = 64;');
+    }
+    void now;
+  });
+
+  migrateVideoEdlAndRenderOutputsM51.immediate();
+
+  // Step 65: AI Video Editing V1 M6.1 (AI Scene Planning Jobs & Immutable Scene Plans)
+  const migrateVideoAiScenePlanningM61 = sqlite.transaction(() => {
+    sqlite.exec(`
+      CREATE TABLE IF NOT EXISTS video_ai_planning_jobs (
+        id TEXT PRIMARY KEY,
+        video_project_id TEXT NOT NULL,
+        workspace_id TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('QUEUED', 'RUNNING', 'RETRY_WAIT', 'COMPLETED', 'FAILED', 'CANCELLED')),
+        idempotency_key TEXT NOT NULL,
+        request_hash TEXT NOT NULL,
+        brief_json TEXT NOT NULL,
+        prompt_version TEXT NOT NULL,
+        model_id TEXT,
+        provider_name TEXT,
+        correlation_id TEXT NOT NULL,
+        attempt_count INTEGER NOT NULL DEFAULT 0 CHECK (attempt_count >= 0),
+        max_attempts INTEGER NOT NULL DEFAULT 3 CHECK (max_attempts >= 1),
+        total_attempts INTEGER NOT NULL DEFAULT 0 CHECK (total_attempts >= 0),
+        retry_generation INTEGER NOT NULL DEFAULT 0 CHECK (retry_generation >= 0),
+        lease_owner TEXT,
+        lease_expires_at TEXT CHECK (lease_expires_at IS NULL OR lease_expires_at GLOB '${UTC_GLOB}'),
+        lease_epoch INTEGER NOT NULL DEFAULT 0 CHECK (lease_epoch >= 0),
+        version INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1),
+        available_at TEXT NOT NULL CHECK (available_at GLOB '${UTC_GLOB}'),
+        started_at TEXT CHECK (started_at IS NULL OR started_at GLOB '${UTC_GLOB}'),
+        completed_at TEXT CHECK (completed_at IS NULL OR completed_at GLOB '${UTC_GLOB}'),
+        token_usage_json TEXT,
+        last_error_code TEXT,
+        created_at TEXT NOT NULL CHECK (created_at GLOB '${UTC_GLOB}'),
+        updated_at TEXT NOT NULL CHECK (updated_at GLOB '${UTC_GLOB}'),
+        UNIQUE (id, workspace_id),
+        UNIQUE (workspace_id, idempotency_key),
+        FOREIGN KEY (video_project_id, workspace_id)
+          REFERENCES video_projects(id, workspace_id) ON DELETE RESTRICT
+      );
+
+      CREATE INDEX IF NOT EXISTS video_ai_planning_jobs_claim_idx
+        ON video_ai_planning_jobs(status, available_at, created_at);
+
+      CREATE INDEX IF NOT EXISTS video_ai_planning_jobs_ws_proj_idx
+        ON video_ai_planning_jobs(workspace_id, video_project_id, created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS video_ai_planning_job_events (
+        id TEXT PRIMARY KEY,
+        job_id TEXT NOT NULL,
+        workspace_id TEXT NOT NULL,
+        event_type TEXT NOT NULL,
+        actor_subject TEXT NOT NULL,
+        retry_generation INTEGER NOT NULL CHECK (retry_generation >= 0),
+        previous_status TEXT NOT NULL,
+        new_status TEXT NOT NULL,
+        created_at TEXT NOT NULL CHECK (created_at GLOB '${UTC_GLOB}'),
+        FOREIGN KEY (job_id, workspace_id)
+          REFERENCES video_ai_planning_jobs(id, workspace_id) ON DELETE RESTRICT
+      );
+
+      CREATE INDEX IF NOT EXISTS video_ai_planning_job_events_ws_job_idx
+        ON video_ai_planning_job_events(workspace_id, job_id, created_at);
+
+      CREATE TRIGGER IF NOT EXISTS trg_video_ai_planning_job_events_immutable_update
+      BEFORE UPDATE ON video_ai_planning_job_events
+      BEGIN
+        SELECT RAISE(ABORT, 'VIDEO_AI_PLANNING_JOB_EVENTS_ARE_IMMUTABLE');
+      END;
+
+      CREATE TRIGGER IF NOT EXISTS trg_video_ai_planning_job_events_immutable_delete
+      BEFORE DELETE ON video_ai_planning_job_events
+      BEGIN
+        SELECT RAISE(ABORT, 'VIDEO_AI_PLANNING_JOB_EVENTS_CANNOT_BE_DELETED');
+      END;
+
+      CREATE TABLE IF NOT EXISTS video_scene_plans (
+        id TEXT PRIMARY KEY,
+        video_project_id TEXT NOT NULL,
+        workspace_id TEXT NOT NULL,
+        planning_job_id TEXT NOT NULL,
+        plan_revision INTEGER NOT NULL CHECK (plan_revision >= 1),
+        status TEXT NOT NULL CHECK (status IN ('PROPOSED', 'ACCEPTED', 'REJECTED', 'SUPERSEDED')),
+        prompt_version TEXT NOT NULL,
+        model_id TEXT,
+        scene_plan_json TEXT NOT NULL,
+        plan_hash TEXT NOT NULL,
+        accepted_edl_revision INTEGER CHECK (accepted_edl_revision IS NULL OR accepted_edl_revision >= 1),
+        created_by TEXT NOT NULL,
+        created_at TEXT NOT NULL CHECK (created_at GLOB '${UTC_GLOB}'),
+        updated_at TEXT NOT NULL CHECK (updated_at GLOB '${UTC_GLOB}'),
+        UNIQUE (video_project_id, plan_revision),
+        FOREIGN KEY (video_project_id, workspace_id)
+          REFERENCES video_projects(id, workspace_id) ON DELETE RESTRICT,
+        FOREIGN KEY (planning_job_id, workspace_id)
+          REFERENCES video_ai_planning_jobs(id, workspace_id) ON DELETE RESTRICT
+      );
+
+      CREATE INDEX IF NOT EXISTS video_scene_plans_ws_proj_idx
+        ON video_scene_plans(workspace_id, video_project_id, plan_revision DESC);
+
+      CREATE TRIGGER IF NOT EXISTS trg_video_scene_plans_immutable_content
+      BEFORE UPDATE OF id, video_project_id, workspace_id, planning_job_id, plan_revision, prompt_version, model_id, scene_plan_json, plan_hash, created_by, created_at
+      ON video_scene_plans
+      BEGIN
+        SELECT RAISE(ABORT, 'VIDEO_SCENE_PLAN_REVISIONS_ARE_IMMUTABLE');
+      END;
+
+      CREATE TRIGGER IF NOT EXISTS trg_video_scene_plans_prevent_delete
+      BEFORE DELETE ON video_scene_plans
+      BEGIN
+        SELECT RAISE(ABORT, 'VIDEO_SCENE_PLANS_CANNOT_BE_DELETED');
+      END;
+    `);
+
+    const v65Row = sqlite.prepare('PRAGMA user_version').get() as { user_version: number };
+    if (!v65Row || v65Row.user_version < 65) {
+      sqlite.exec('PRAGMA user_version = 65;');
+    }
+  });
+
+  migrateVideoAiScenePlanningM61.immediate();
+
+  // Step 66: AI Video Editing V1 M6.7 (Human Review Workflow & Append-Only Audit History)
+  const migrateScenePlanHumanReviewM67 = sqlite.transaction(() => {
+    sqlite.exec(`
+      CREATE TABLE IF NOT EXISTS video_scene_plan_reviews (
+        id TEXT PRIMARY KEY,
+        scene_plan_id TEXT NOT NULL,
+        video_project_id TEXT NOT NULL,
+        workspace_id TEXT NOT NULL,
+        workflow_status TEXT NOT NULL CHECK (workflow_status IN (
+          'AI_PROPOSAL_GENERATED',
+          'HUMAN_REVIEW_REQUIRED',
+          'PROPOSAL_EDITED',
+          'PROPOSAL_ACCEPTED',
+          'PROPOSAL_REJECTED',
+          'EDL_CANDIDATE_GENERATED',
+          'EDL_VALIDATION_PASSED',
+          'EDL_VALIDATION_FAILED',
+          'EDL_APPROVED'
+        )),
+        candidate_edl_json TEXT,
+        candidate_edl_hash TEXT,
+        validation_errors_json TEXT,
+        approved_edl_revision INTEGER CHECK (approved_edl_revision IS NULL OR approved_edl_revision >= 1),
+        reviewed_by TEXT,
+        decision_notes TEXT,
+        version INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1),
+        created_at TEXT NOT NULL CHECK (created_at GLOB '${UTC_GLOB}'),
+        updated_at TEXT NOT NULL CHECK (updated_at GLOB '${UTC_GLOB}'),
+        UNIQUE (scene_plan_id, workspace_id),
+        FOREIGN KEY (video_project_id, workspace_id)
+          REFERENCES video_projects(id, workspace_id) ON DELETE RESTRICT,
+        FOREIGN KEY (scene_plan_id)
+          REFERENCES video_scene_plans(id) ON DELETE RESTRICT
+      );
+
+      CREATE INDEX IF NOT EXISTS video_scene_plan_reviews_ws_proj_idx
+        ON video_scene_plan_reviews(workspace_id, video_project_id, updated_at DESC);
+
+      CREATE TABLE IF NOT EXISTS video_scene_plan_audit_events (
+        id TEXT PRIMARY KEY,
+        scene_plan_id TEXT NOT NULL,
+        video_project_id TEXT NOT NULL,
+        workspace_id TEXT NOT NULL,
+        event_type TEXT NOT NULL,
+        actor_subject TEXT NOT NULL,
+        plan_revision INTEGER NOT NULL CHECK (plan_revision >= 1),
+        previous_workflow_status TEXT,
+        new_workflow_status TEXT NOT NULL,
+        details_json TEXT,
+        created_at TEXT NOT NULL CHECK (created_at GLOB '${UTC_GLOB}'),
+        FOREIGN KEY (video_project_id, workspace_id)
+          REFERENCES video_projects(id, workspace_id) ON DELETE RESTRICT
+      );
+
+      CREATE INDEX IF NOT EXISTS video_scene_plan_audit_ws_plan_idx
+        ON video_scene_plan_audit_events(workspace_id, scene_plan_id, created_at);
+
+      CREATE TRIGGER IF NOT EXISTS trg_video_scene_plan_audit_immutable_update
+      BEFORE UPDATE ON video_scene_plan_audit_events
+      BEGIN
+        SELECT RAISE(ABORT, 'VIDEO_SCENE_PLAN_AUDIT_EVENTS_ARE_IMMUTABLE');
+      END;
+
+      CREATE TRIGGER IF NOT EXISTS trg_video_scene_plan_audit_immutable_delete
+      BEFORE DELETE ON video_scene_plan_audit_events
+      BEGIN
+        SELECT RAISE(ABORT, 'VIDEO_SCENE_PLAN_AUDIT_EVENTS_CANNOT_BE_DELETED');
+      END;
+    `);
+
+    const v66Row = sqlite.prepare('PRAGMA user_version').get() as { user_version: number };
+    if (!v66Row || v66Row.user_version < 66) {
+      sqlite.exec('PRAGMA user_version = 66;');
+    }
+  });
+
+  migrateScenePlanHumanReviewM67.immediate();
+
+  // Step 67: AI Video Editing V1 M6.8 (Immutable Intelligent Video Quality Evaluations)
+  const migrateVideoQualityEvaluationsM68 = sqlite.transaction(() => {
+    sqlite.exec(`
+      CREATE TABLE IF NOT EXISTS video_quality_evaluations (
+        id TEXT PRIMARY KEY,
+        video_project_id TEXT NOT NULL,
+        workspace_id TEXT NOT NULL,
+        idempotency_key TEXT,
+        request_hash TEXT NOT NULL,
+        target_kind TEXT NOT NULL CHECK (target_kind IN ('SCENE_PLAN', 'EDL', 'RENDER_OUTPUT')),
+        target_id TEXT NOT NULL,
+        report_revision INTEGER NOT NULL CHECK (report_revision >= 1),
+        overall_score REAL NOT NULL CHECK (overall_score >= 0 AND overall_score <= 100),
+        report_json TEXT NOT NULL,
+        report_hash TEXT NOT NULL,
+        created_by TEXT NOT NULL,
+        created_at TEXT NOT NULL CHECK (created_at GLOB '${UTC_GLOB}'),
+        UNIQUE (video_project_id, report_revision),
+        FOREIGN KEY (video_project_id, workspace_id)
+          REFERENCES video_projects(id, workspace_id) ON DELETE RESTRICT
+      );
+
+      CREATE UNIQUE INDEX IF NOT EXISTS video_quality_evals_ws_idem_uniq
+        ON video_quality_evaluations(workspace_id, idempotency_key)
+        WHERE idempotency_key IS NOT NULL;
+
+      CREATE INDEX IF NOT EXISTS video_quality_evals_ws_proj_rev_idx
+        ON video_quality_evaluations(workspace_id, video_project_id, report_revision DESC);
+
+      CREATE TRIGGER IF NOT EXISTS trg_video_quality_evals_prevent_update
+      BEFORE UPDATE ON video_quality_evaluations
+      BEGIN
+        SELECT RAISE(ABORT, 'VIDEO_QUALITY_EVALUATIONS_ARE_IMMUTABLE');
+      END;
+
+      CREATE TRIGGER IF NOT EXISTS trg_video_quality_evals_prevent_delete
+      BEFORE DELETE ON video_quality_evaluations
+      BEGIN
+        SELECT RAISE(ABORT, 'VIDEO_QUALITY_EVALUATIONS_CANNOT_BE_DELETED');
+      END;
+    `);
+
+    const v67Row = sqlite.prepare('PRAGMA user_version').get() as { user_version: number };
+    if (!v67Row || v67Row.user_version < 67) {
+      sqlite.exec('PRAGMA user_version = 67;');
+    }
+  });
+
+  migrateVideoQualityEvaluationsM68.immediate();
+
+  // Step 68: AI Video Editing V1 M6.9 (Controlled Revision Proposals & Audit Trail)
+  const migrateVideoRevisionProposalsM69 = sqlite.transaction(() => {
+    sqlite.exec(`
+      CREATE TABLE IF NOT EXISTS video_revision_proposals (
+        id TEXT PRIMARY KEY,
+        video_project_id TEXT NOT NULL,
+        workspace_id TEXT NOT NULL,
+        evaluation_id TEXT NOT NULL,
+        base_scene_plan_id TEXT NOT NULL,
+        base_scene_plan_revision INTEGER NOT NULL CHECK (base_scene_plan_revision >= 1),
+        base_edl_revision INTEGER NOT NULL CHECK (base_edl_revision >= 0),
+        cycle_key TEXT NOT NULL,
+        attempt_number INTEGER NOT NULL CHECK (attempt_number >= 1),
+        max_attempts_per_cycle INTEGER NOT NULL CHECK (max_attempts_per_cycle >= 1 AND max_attempts_per_cycle <= 10),
+        idempotency_key TEXT,
+        request_hash TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN (
+          'PROPOSED',
+          'VALIDATED',
+          'VALIDATION_FAILED',
+          'APPROVED',
+          'REJECTED',
+          'CANCELLED'
+        )),
+        operations_json TEXT NOT NULL,
+        before_after_diff_json TEXT NOT NULL,
+        proposed_scene_plan_json TEXT NOT NULL,
+        candidate_edl_json TEXT,
+        candidate_edl_hash TEXT,
+        validation_errors_json TEXT,
+        approved_edl_revision INTEGER CHECK (approved_edl_revision IS NULL OR approved_edl_revision >= 1),
+        approved_scene_plan_revision INTEGER CHECK (approved_scene_plan_revision IS NULL OR approved_scene_plan_revision >= 1),
+        decided_by TEXT,
+        decision_notes TEXT,
+        version INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1),
+        created_by TEXT NOT NULL,
+        created_at TEXT NOT NULL CHECK (created_at GLOB '${UTC_GLOB}'),
+        updated_at TEXT NOT NULL CHECK (updated_at GLOB '${UTC_GLOB}'),
+        UNIQUE (video_project_id, cycle_key, attempt_number),
+        FOREIGN KEY (video_project_id, workspace_id)
+          REFERENCES video_projects(id, workspace_id) ON DELETE RESTRICT,
+        FOREIGN KEY (evaluation_id)
+          REFERENCES video_quality_evaluations(id) ON DELETE RESTRICT,
+        FOREIGN KEY (base_scene_plan_id)
+          REFERENCES video_scene_plans(id) ON DELETE RESTRICT
+      );
+
+      CREATE UNIQUE INDEX IF NOT EXISTS video_rev_props_ws_idem_uniq
+        ON video_revision_proposals(workspace_id, idempotency_key)
+        WHERE idempotency_key IS NOT NULL;
+
+      CREATE INDEX IF NOT EXISTS video_rev_props_ws_proj_idx
+        ON video_revision_proposals(workspace_id, video_project_id, created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS video_revision_proposal_events (
+        id TEXT PRIMARY KEY,
+        proposal_id TEXT NOT NULL,
+        video_project_id TEXT NOT NULL,
+        workspace_id TEXT NOT NULL,
+        event_type TEXT NOT NULL,
+        actor_subject TEXT NOT NULL,
+        previous_status TEXT,
+        new_status TEXT NOT NULL,
+        details_json TEXT,
+        created_at TEXT NOT NULL CHECK (created_at GLOB '${UTC_GLOB}'),
+        FOREIGN KEY (video_project_id, workspace_id)
+          REFERENCES video_projects(id, workspace_id) ON DELETE RESTRICT,
+        FOREIGN KEY (proposal_id)
+          REFERENCES video_revision_proposals(id) ON DELETE RESTRICT
+      );
+
+      CREATE INDEX IF NOT EXISTS video_rev_prop_events_ws_prop_idx
+        ON video_revision_proposal_events(workspace_id, proposal_id, created_at);
+
+      CREATE TRIGGER IF NOT EXISTS trg_video_rev_prop_events_immutable_update
+      BEFORE UPDATE ON video_revision_proposal_events
+      BEGIN
+        SELECT RAISE(ABORT, 'VIDEO_REVISION_PROPOSAL_EVENTS_ARE_IMMUTABLE');
+      END;
+
+      CREATE TRIGGER IF NOT EXISTS trg_video_rev_prop_events_immutable_delete
+      BEFORE DELETE ON video_revision_proposal_events
+      BEGIN
+        SELECT RAISE(ABORT, 'VIDEO_REVISION_PROPOSAL_EVENTS_CANNOT_BE_DELETED');
+      END;
+    `);
+
+    const v68Row = sqlite.prepare('PRAGMA user_version').get() as { user_version: number };
+    if (!v68Row || v68Row.user_version < 68) {
+      sqlite.exec('PRAGMA user_version = 68;');
+    }
+  });
+
+  migrateVideoRevisionProposalsM69.immediate();
+
+  // Step 69: AI Video Editing V1 M6.12 (Durable Intelligent Editing Orchestrator Workflows)
+  const migrateVideoIntelligentWorkflowsM612 = sqlite.transaction(() => {
+    sqlite.exec(`
+      CREATE TABLE IF NOT EXISTS video_intelligent_editing_workflows (
+        id TEXT PRIMARY KEY,
+        video_project_id TEXT NOT NULL,
+        workspace_id TEXT NOT NULL,
+        idempotency_key TEXT NOT NULL,
+        request_hash TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN (
+          'BRIEF_VALIDATED',
+          'CONTENT_ANALYZED',
+          'ASSETS_ANALYZED',
+          'PLANNING_QUEUED',
+          'PLANNING_COMPLETED',
+          'CANDIDATE_EDL_VALIDATED',
+          'QUALITY_EVALUATED',
+          'REVISION_PROPOSED',
+          'AWAITING_HUMAN_REVIEW',
+          'HUMAN_APPROVED',
+          'HUMAN_REJECTED',
+          'RENDER_AUTHORIZED',
+          'RETRY_WAIT',
+          'FAILED',
+          'CANCELLED'
+        )),
+        input_json TEXT NOT NULL,
+        correlation_id TEXT NOT NULL,
+        planning_job_id TEXT,
+        scene_plan_id TEXT,
+        scene_plan_revision INTEGER CHECK (scene_plan_revision IS NULL OR scene_plan_revision >= 1),
+        quality_evaluation_id TEXT,
+        revision_proposal_id TEXT,
+        approved_edl_revision INTEGER CHECK (approved_edl_revision IS NULL OR approved_edl_revision >= 1),
+        render_job_id TEXT,
+        attempt_count INTEGER NOT NULL DEFAULT 0 CHECK (attempt_count >= 0),
+        max_attempts INTEGER NOT NULL DEFAULT 3 CHECK (max_attempts >= 1 AND max_attempts <= 10),
+        retry_generation INTEGER NOT NULL DEFAULT 0 CHECK (retry_generation >= 0),
+        lease_owner TEXT,
+        lease_expires_at TEXT CHECK (lease_expires_at IS NULL OR lease_expires_at GLOB '${UTC_GLOB}'),
+        lease_epoch INTEGER NOT NULL DEFAULT 0 CHECK (lease_epoch >= 0),
+        version INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1),
+        available_at TEXT NOT NULL CHECK (available_at GLOB '${UTC_GLOB}'),
+        last_error_code TEXT,
+        created_by TEXT NOT NULL,
+        created_at TEXT NOT NULL CHECK (created_at GLOB '${UTC_GLOB}'),
+        updated_at TEXT NOT NULL CHECK (updated_at GLOB '${UTC_GLOB}'),
+        UNIQUE (workspace_id, idempotency_key),
+        FOREIGN KEY (video_project_id, workspace_id)
+          REFERENCES video_projects(id, workspace_id) ON DELETE RESTRICT
+      );
+
+      CREATE INDEX IF NOT EXISTS video_int_wf_due_idx
+        ON video_intelligent_editing_workflows(status, available_at);
+
+      CREATE INDEX IF NOT EXISTS video_int_wf_ws_proj_idx
+        ON video_intelligent_editing_workflows(workspace_id, video_project_id, created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS video_intelligent_editing_workflow_events (
+        id TEXT PRIMARY KEY,
+        workflow_id TEXT NOT NULL,
+        video_project_id TEXT NOT NULL,
+        workspace_id TEXT NOT NULL,
+        event_type TEXT NOT NULL,
+        actor_subject TEXT NOT NULL,
+        correlation_id TEXT NOT NULL,
+        previous_status TEXT,
+        new_status TEXT NOT NULL,
+        lease_epoch INTEGER NOT NULL DEFAULT 0 CHECK (lease_epoch >= 0),
+        details_json TEXT,
+        created_at TEXT NOT NULL CHECK (created_at GLOB '${UTC_GLOB}'),
+        FOREIGN KEY (video_project_id, workspace_id)
+          REFERENCES video_projects(id, workspace_id) ON DELETE RESTRICT,
+        FOREIGN KEY (workflow_id)
+          REFERENCES video_intelligent_editing_workflows(id) ON DELETE RESTRICT
+      );
+
+      CREATE INDEX IF NOT EXISTS video_int_wf_events_ws_wf_idx
+        ON video_intelligent_editing_workflow_events(workspace_id, workflow_id, created_at);
+
+      CREATE TRIGGER IF NOT EXISTS trg_video_int_wf_events_immutable_update
+      BEFORE UPDATE ON video_intelligent_editing_workflow_events
+      BEGIN
+        SELECT RAISE(ABORT, 'VIDEO_INTELLIGENT_WORKFLOW_EVENTS_ARE_IMMUTABLE');
+      END;
+
+      CREATE TRIGGER IF NOT EXISTS trg_video_int_wf_events_immutable_delete
+      BEFORE DELETE ON video_intelligent_editing_workflow_events
+      BEGIN
+        SELECT RAISE(ABORT, 'VIDEO_INTELLIGENT_WORKFLOW_EVENTS_CANNOT_BE_DELETED');
+      END;
+    `);
+
+    const v69Row = sqlite.prepare('PRAGMA user_version').get() as { user_version: number };
+    if (!v69Row || v69Row.user_version < 69) {
+      sqlite.exec('PRAGMA user_version = 69;');
+    }
+  });
+
+  migrateVideoIntelligentWorkflowsM612.immediate();
 }
 

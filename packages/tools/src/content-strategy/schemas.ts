@@ -1,8 +1,16 @@
 import { z } from 'zod';
-import { TargetAudienceSchema, TargetOutcomeSchema } from '../opportunity-engine/schemas.js';
+import {
+  OpportunityLifecycleSchema,
+  TargetAudienceSchema,
+  TargetOutcomeSchema,
+} from '../opportunity-engine/schemas.js';
 import { TrendEvidenceReferenceSchema } from '../trend-intelligence/schemas.js';
 import { MarketingOpportunitySchema } from '../opportunity-engine/schemas.js';
-import { MarketingLearningRecordSchema } from '@infloura/schemas';
+import {
+  CampaignBriefSchema,
+  MarketingLearningRecordSchema,
+  ResearchProvenanceModeSchema,
+} from '@infloura/schemas';
 
 /**
  * Controlled Taxonomy of Content Funnel Stages
@@ -186,60 +194,105 @@ export const CoreMessageSchema = z.object({
 });
 
 /**
+ * Strategy Provenance Metadata (Distinguishes corroborated external research from assumption-assisted strategy)
+ */
+export const StrategyProvenanceSchema = z.object({
+  mode: z.enum(['CORROBORATED_RESEARCH', 'ASSUMPTION_ASSISTED']),
+  isAssumptionAssisted: z.boolean(),
+  researchProvenance: ResearchProvenanceModeSchema,
+  opportunityLifecycle: z.union([OpportunityLifecycleSchema, z.literal('BRIEF_SYNTHESIZED')]),
+  assumptionsUsed: z.array(z.string()).default([]),
+});
+
+/**
  * Complete ContentStrategy Domain Schema
  */
-export const ContentStrategySchema = z.object({
-  id: z.string(),
-  opportunityId: z.string(),
-  trendId: z.string(),
-  title: z.string().min(1),
-  primaryObjective: TargetOutcomeSchema,
-  secondaryObjective: TargetOutcomeSchema.optional(),
-  targetAudience: TargetAudienceSchema,
-  funnelStage: FunnelStageSchema,
-  contentPillar: ContentPillarSchema,
-  positioning: PositioningApproachSchema,
-  coreMessage: CoreMessageSchema,
-  narrativePattern: NarrativePatternSchema,
-  primaryFormat: ContentFormatSchema,
-  primaryChannel: DistributionChannelSchema,
-  hookStrategy: HookStrategySchema,
-  ctaStrategy: CtaStrategySchema,
-  variants: z.array(StrategyVariantSchema).min(1).max(3),
-  hypotheses: StrategyHypothesesSchema,
-  scoring: StrategyScoreBreakdownSchema,
-  status: StrategyStatusSchema,
-  fingerprint: z.string(),
-  supportingEvidence: z.array(TrendEvidenceReferenceSchema).default([]),
-  supportingEvidenceUrls: z.array(z.string().url()).min(1),
-  rationale: z.object({
-    whyThisStrategy: z.string(),
-    channelFormatFitExplanation: z.string(),
-    expectedFunnelTransition: z.string(),
-    governanceNotes: z.array(z.string()).default([]),
-  }),
-  appliedLearningIds: z.array(z.string()).default([]),
-  experimentHypothesisLearnings: z.array(z.string()).default([]),
-  createdAt: z.string(),
-  expiresAt: z.string().optional(),
-  warnings: z.array(z.string()).default([]),
-});
+export const ContentStrategySchema = z
+  .object({
+    id: z.string(),
+    opportunityId: z.string(),
+    trendId: z.string(),
+    title: z.string().min(1),
+    primaryObjective: TargetOutcomeSchema,
+    secondaryObjective: TargetOutcomeSchema.optional(),
+    targetAudience: TargetAudienceSchema,
+    funnelStage: FunnelStageSchema,
+    contentPillar: ContentPillarSchema,
+    positioning: PositioningApproachSchema,
+    coreMessage: CoreMessageSchema,
+    narrativePattern: NarrativePatternSchema,
+    primaryFormat: ContentFormatSchema,
+    primaryChannel: DistributionChannelSchema,
+    hookStrategy: HookStrategySchema,
+    ctaStrategy: CtaStrategySchema,
+    variants: z.array(StrategyVariantSchema).min(1).max(3),
+    hypotheses: StrategyHypothesesSchema,
+    scoring: StrategyScoreBreakdownSchema,
+    status: StrategyStatusSchema,
+    fingerprint: z.string(),
+    supportingEvidence: z.array(TrendEvidenceReferenceSchema).default([]),
+    supportingEvidenceUrls: z.array(z.string().url()).default([]),
+    rationale: z.object({
+      whyThisStrategy: z.string(),
+      channelFormatFitExplanation: z.string(),
+      expectedFunnelTransition: z.string(),
+      governanceNotes: z.array(z.string()).default([]),
+    }),
+    appliedLearningIds: z.array(z.string()).default([]),
+    experimentHypothesisLearnings: z.array(z.string()).default([]),
+    strategyProvenance: StrategyProvenanceSchema.optional(),
+    campaignBriefContext: CampaignBriefSchema.optional(),
+    createdAt: z.string(),
+    expiresAt: z.string().optional(),
+    warnings: z.array(z.string()).default([]),
+  })
+  .superRefine((val, ctx) => {
+    const isAssumptionAssisted = val.strategyProvenance?.isAssumptionAssisted === true;
+    if (!isAssumptionAssisted && val.supportingEvidenceUrls.length === 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.too_small,
+        minimum: 1,
+        type: 'array',
+        inclusive: true,
+        path: ['supportingEvidenceUrls'],
+        message: 'At least one supporting evidence URL is required unless strategy is explicitly assumption-assisted.',
+      });
+    }
+  });
 
 /**
  * Input Schema for Content Strategy Engine
  */
-export const ContentStrategyInputSchema = z.object({
-  opportunities: z.array(MarketingOpportunitySchema).min(1, 'At least one MarketingOpportunity is required'),
-  targetBrandContext: z
-    .object({
-      brandName: z.string().default('InstaFlow'),
-      primaryValueProp: z.string().default('Instagram DM Automation & Creator Lead Funnels'),
-      allowedChannels: z.array(DistributionChannelSchema).default(['INSTAGRAM', 'LINKEDIN', 'YOUTUBE', 'WEBSITE']),
-    })
-    .default({}),
-  retrievedLearnings: z.array(MarketingLearningRecordSchema).optional(),
-  evaluatedAt: z.string().optional(),
-});
+export const ContentStrategyInputSchema = z
+  .object({
+    opportunities: z.array(MarketingOpportunitySchema),
+    targetBrandContext: z
+      .object({
+        brandName: z.string().default('InstaFlow'),
+        primaryValueProp: z.string().default('Instagram DM Automation & Creator Lead Funnels'),
+        allowedChannels: z.array(DistributionChannelSchema).default(['INSTAGRAM', 'LINKEDIN', 'YOUTUBE', 'WEBSITE']),
+      })
+      .default({}),
+    campaignBriefContext: CampaignBriefSchema.optional(),
+    allowAssumptionAssistedStrategy: z.boolean().default(false),
+    researchProvenance: ResearchProvenanceModeSchema.optional(),
+    retrievedLearnings: z.array(MarketingLearningRecordSchema).optional(),
+    evaluatedAt: z.string().optional(),
+  })
+  .superRefine((val, ctx) => {
+    const canSynthesizeFromBrief =
+      val.allowAssumptionAssistedStrategy === true && val.campaignBriefContext !== undefined;
+    if (!canSynthesizeFromBrief && val.opportunities.length === 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.too_small,
+        minimum: 1,
+        type: 'array',
+        inclusive: true,
+        path: ['opportunities'],
+        message: 'At least one MarketingOpportunity is required',
+      });
+    }
+  });
 
 /**
  * Output Schema for Content Strategy Engine

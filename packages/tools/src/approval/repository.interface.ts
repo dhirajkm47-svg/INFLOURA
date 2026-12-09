@@ -9,6 +9,7 @@ import type {
 export interface ApprovalFilterOptions {
   status?: ApprovalStatus | undefined;
   draftId?: string | undefined;
+  workspaceId?: string | null | undefined;
   limit?: number | undefined;
   offset?: number | undefined;
 }

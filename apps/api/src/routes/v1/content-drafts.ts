@@ -5,9 +5,16 @@ import type { FastifyPluginAsync } from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import {
+  ApprovalAuditEntrySchema,
+  ApprovalRequestSchema,
   ContentDraftSchema,
+  ContentFormatSchema,
+  ContentPlatformSchema,
+  ContentStatusSchema,
   CreateContentDraftInputSchema,
+  computeCanonicalApprovalHash,
   createApiResponseSchema,
+  type ContentDraft,
 } from '@infloura/schemas';
 import {
   ReelMediaOrchestrator,
@@ -22,9 +29,16 @@ import {
   type IFfmpegBinaryResolver,
   DraftMediaMutex,
   defaultProcessDraftMediaMutex,
+  validateDraftCopySafety,
 } from '@infloura/tools';
 import type { ApiRepositories } from '../../plugins/container.js';
-import { requireAuth, type IAuthenticator } from '../../security/index.js';
+import {
+  requireAuth,
+  requireWorkspaceMembership,
+  ForbiddenWorkspaceAccessError,
+  type IAuthenticator,
+  type IWorkspaceAuthorizationService,
+} from '../../security/index.js';
 
 const DraftParamSchema = z.object({
   id: z
@@ -35,6 +49,59 @@ const DraftParamSchema = z.object({
       /^[a-zA-Z0-9_\-]+$/,
       'Draft ID must contain only ASCII alphanumeric, hyphen, or underscore characters and be at most 190 characters'
     ),
+});
+
+const DraftListQuerySchema = z.object({
+  cycleId: z.string().min(1).max(190).optional(),
+  strategyId: z.string().min(1).max(190).optional(),
+  status: ContentStatusSchema.optional(),
+  platform: ContentPlatformSchema.optional(),
+  format: ContentFormatSchema.optional(),
+  limit: z.coerce.number().int().min(1).max(100).default(20),
+  offset: z.coerce.number().int().min(0).default(0),
+});
+
+const PatchContentDraftBodySchema = z
+  .object({
+    title: z.string().trim().min(1).max(300).optional(),
+    body: z.string().trim().min(1).max(20000).optional(),
+    content: z.string().trim().min(1).max(20000).optional(),
+    caption: z.string().trim().min(1).max(10000).optional(),
+    hook: z
+      .union([
+        z.string().trim().min(1).max(2000),
+        z.object({
+          hookText: z.string().trim().min(1).max(2000),
+          hookPattern: z.string().optional(),
+          targetEmotion: z.string().optional(),
+        }),
+      ])
+      .optional(),
+    callToAction: z.string().trim().min(1).max(2000).optional(),
+    hashtags: z.array(z.string().trim().min(1).max(100)).max(50).optional(),
+    visualSuggestions: z.array(z.string().trim().min(1).max(500)).max(30).optional(),
+    structuredContent: z.record(z.unknown()).optional(),
+  })
+  .strict()
+  .refine(
+    (val) =>
+      val.title !== undefined ||
+      val.body !== undefined ||
+      val.content !== undefined ||
+      val.caption !== undefined ||
+      val.hook !== undefined ||
+      val.callToAction !== undefined ||
+      val.hashtags !== undefined ||
+      val.visualSuggestions !== undefined ||
+      val.structuredContent !== undefined,
+    { message: 'At least one editable draft field must be supplied' }
+  );
+
+const PatchContentDraftResponseSchema = z.object({
+  draft: ContentDraftSchema,
+  updatedApprovals: z.array(ApprovalRequestSchema),
+  createdApproval: ApprovalRequestSchema.nullable(),
+  auditEntries: z.array(ApprovalAuditEntrySchema),
 });
 
 export type AcquireSlotResult =
@@ -113,6 +180,7 @@ export interface ContentDraftRoutesOptions {
   platform?: NodeJS.Platform | (() => NodeJS.Platform) | undefined;
   concurrencyLimiter?: RenderConcurrencyLimiter | undefined;
   draftMediaMutex?: DraftMediaMutex | undefined;
+  workspaceAuthService?: IWorkspaceAuthorizationService | undefined;
 }
 
 export const contentDraftRoutes = (
@@ -126,20 +194,158 @@ export const contentDraftRoutes = (
   return async (fastify) => {
     const app = fastify.withTypeProvider<ZodTypeProvider>();
 
+    // GET /v1/content-drafts (P2: filterable, paginated, workspace-isolated listing)
+    app.get(
+      '/content-drafts',
+      {
+        preValidation: requireAuth(authenticator, ['content:read']),
+        preHandler: async (request, reply) => {
+          const rawWsHeader = request.headers['x-workspace-id'];
+          if (rawWsHeader !== undefined) {
+            if (!options?.workspaceAuthService) {
+              return reply.status(403).send({
+                success: false,
+                error: {
+                  code: 'WORKSPACE_AUTHORIZATION_UNAVAILABLE',
+                  message: 'Workspace authorization service is not configured; workspace-scoped draft listing rejected.',
+                },
+                timestamp: new Date().toISOString(),
+              });
+            }
+            if (typeof rawWsHeader !== 'string' || rawWsHeader.trim().length === 0) {
+              return reply.status(400).send({
+                success: false,
+                error: {
+                  code: 'INVALID_WORKSPACE_HEADER',
+                  message: 'x-workspace-id header must be a non-empty string.',
+                },
+                timestamp: new Date().toISOString(),
+              });
+            }
+            try {
+              const membership = await options.workspaceAuthService.assertWorkspaceAccess(
+                request.identity!,
+                rawWsHeader.trim(),
+                'VIEWER'
+              );
+              request.workspaceContext = {
+                workspaceId: membership.workspaceId,
+                principalSubject: request.identity!.subject,
+                role: membership.role,
+              };
+            } catch (err: unknown) {
+              const message =
+                err instanceof ForbiddenWorkspaceAccessError
+                  ? err.message
+                  : 'Forbidden: Insufficient workspace access permissions.';
+              return reply.status(403).send({
+                success: false,
+                error: {
+                  code: 'FORBIDDEN_WORKSPACE_ACCESS',
+                  message,
+                },
+                timestamp: new Date().toISOString(),
+              });
+            }
+          }
+        },
+        schema: {
+          querystring: DraftListQuerySchema,
+          response: {
+            200: createApiResponseSchema(z.array(ContentDraftSchema)),
+            400: createApiResponseSchema(z.null()),
+            403: createApiResponseSchema(z.null()),
+          },
+        },
+      },
+      async (request, reply) => {
+        if (reply.sent) return;
+        const workspaceIdFilter = request.workspaceContext?.workspaceId ?? null;
+        const items = await repos.drafts.list({
+          cycleId: request.query.cycleId,
+          strategyId: request.query.strategyId,
+          status: request.query.status,
+          platform: request.query.platform,
+          format: request.query.format,
+          limit: request.query.limit,
+          offset: request.query.offset,
+          workspaceId: workspaceIdFilter,
+        });
+        return {
+          success: true,
+          data: items,
+          timestamp: new Date().toISOString(),
+        };
+      }
+    );
+
     // GET /v1/content-drafts/:id
     app.get(
       '/content-drafts/:id',
       {
         preValidation: requireAuth(authenticator, ['content:read']),
+        preHandler: async (request, reply) => {
+          const rawWsHeader = request.headers['x-workspace-id'];
+          if (rawWsHeader !== undefined) {
+            if (!options?.workspaceAuthService) {
+              return reply.status(403).send({
+                success: false,
+                error: {
+                  code: 'WORKSPACE_AUTHORIZATION_UNAVAILABLE',
+                  message: 'Workspace authorization service is not configured; workspace-scoped draft access rejected.',
+                },
+                timestamp: new Date().toISOString(),
+              });
+            }
+            if (typeof rawWsHeader !== 'string' || rawWsHeader.trim().length === 0) {
+              return reply.status(400).send({
+                success: false,
+                error: {
+                  code: 'INVALID_WORKSPACE_HEADER',
+                  message: 'x-workspace-id header must be a non-empty string.',
+                },
+                timestamp: new Date().toISOString(),
+              });
+            }
+            try {
+              const membership = await options.workspaceAuthService.assertWorkspaceAccess(
+                request.identity!,
+                rawWsHeader.trim(),
+                'VIEWER'
+              );
+              request.workspaceContext = {
+                workspaceId: membership.workspaceId,
+                principalSubject: request.identity!.subject,
+                role: membership.role,
+              };
+            } catch (err: unknown) {
+              const message =
+                err instanceof ForbiddenWorkspaceAccessError
+                  ? err.message
+                  : 'Forbidden: Insufficient workspace access permissions.';
+              return reply.status(403).send({
+                success: false,
+                error: {
+                  code: 'FORBIDDEN_WORKSPACE_ACCESS',
+                  message,
+                },
+                timestamp: new Date().toISOString(),
+              });
+            }
+          }
+        },
         schema: {
           params: DraftParamSchema,
           response: {
             200: createApiResponseSchema(ContentDraftSchema),
+            400: createApiResponseSchema(z.null()),
+            403: createApiResponseSchema(z.null()),
             404: createApiResponseSchema(z.null()),
           },
         },
       },
       async (request, reply) => {
+        if (reply.sent) return;
         const item = await repos.drafts.getById(request.params.id);
 
         if (!item) {
@@ -153,6 +359,19 @@ export const contentDraftRoutes = (
           });
         }
 
+        const draftWs = item.workspaceId ?? null;
+        const callerWs = request.workspaceContext?.workspaceId ?? null;
+        if (draftWs !== callerWs) {
+          return reply.status(403).send({
+            success: false,
+            error: {
+              code: 'FORBIDDEN_WORKSPACE_ACCESS',
+              message: `Content draft '${item.id}' does not belong to authorized workspace scope.`,
+            },
+            timestamp: new Date().toISOString(),
+          });
+        }
+
         return {
           success: true,
           data: item,
@@ -161,20 +380,390 @@ export const contentDraftRoutes = (
       }
     );
 
+    // PATCH /v1/content-drafts/:id
+    app.patch(
+      '/content-drafts/:id',
+      {
+        preValidation: requireAuth(authenticator, ['content:write']),
+        preHandler: async (request, reply) => {
+          const rawWsHeader = request.headers['x-workspace-id'];
+          if (rawWsHeader !== undefined) {
+            if (!options?.workspaceAuthService) {
+              return reply.status(403).send({
+                success: false,
+                error: {
+                  code: 'WORKSPACE_AUTHORIZATION_UNAVAILABLE',
+                  message: 'Workspace authorization service is not configured; workspace-scoped draft edit rejected.',
+                },
+                timestamp: new Date().toISOString(),
+              });
+            }
+            if (typeof rawWsHeader !== 'string' || rawWsHeader.trim().length === 0) {
+              return reply.status(400).send({
+                success: false,
+                error: {
+                  code: 'INVALID_WORKSPACE_HEADER',
+                  message: 'x-workspace-id header must be a single non-empty workspace identifier.',
+                },
+                timestamp: new Date().toISOString(),
+              });
+            }
+            const wsId = rawWsHeader.trim();
+            try {
+              const membership = await options.workspaceAuthService.assertWorkspaceAccess(
+                request.identity!,
+                wsId,
+                'OPERATOR'
+              );
+              request.workspaceContext = {
+                workspaceId: membership.workspaceId,
+                principalSubject: request.identity!.subject,
+                role: membership.role,
+              };
+            } catch (err: unknown) {
+              if (err instanceof ForbiddenWorkspaceAccessError) {
+                return reply.status(403).send({
+                  success: false,
+                  error: {
+                    code: 'FORBIDDEN_WORKSPACE_ACCESS',
+                    message: err.message,
+                  },
+                  timestamp: new Date().toISOString(),
+                });
+              }
+              throw err;
+            }
+          }
+        },
+        schema: {
+          params: DraftParamSchema,
+          body: PatchContentDraftBodySchema,
+          response: {
+            200: createApiResponseSchema(PatchContentDraftResponseSchema),
+            400: createApiResponseSchema(z.null()),
+            403: createApiResponseSchema(z.null()),
+            404: createApiResponseSchema(z.null()),
+            409: createApiResponseSchema(z.null()),
+          },
+        },
+      },
+      async (request, reply) => {
+        if (reply.sent) return;
+        const identity = request.identity!;
+        const bodyInput = request.body;
+
+        if (
+          bodyInput.body !== undefined &&
+          bodyInput.content !== undefined &&
+          bodyInput.body !== bodyInput.content
+        ) {
+          return reply.status(400).send({
+            success: false,
+            error: {
+              code: 'VALIDATION_ERROR',
+              message: 'Cannot provide conflicting values for both "body" and "content".',
+            },
+            timestamp: new Date().toISOString(),
+          });
+        }
+
+        if (bodyInput.structuredContent !== undefined) {
+          const sc = bodyInput.structuredContent;
+          const invalidShape =
+            !sc ||
+            typeof sc !== 'object' ||
+            Array.isArray(sc) ||
+            Object.keys(sc).length === 0 ||
+            ('beats' in sc &&
+              (!Array.isArray(sc['beats']) ||
+                sc['beats'].length === 0 ||
+                !sc['beats'].every((b) => b && typeof b === 'object' && !Array.isArray(b)))) ||
+            ('slides' in sc &&
+              (!Array.isArray(sc['slides']) ||
+                sc['slides'].length === 0 ||
+                !sc['slides'].every((s) => s && typeof s === 'object' && !Array.isArray(s)))) ||
+            ('bulletTakeaways' in sc &&
+              (!Array.isArray(sc['bulletTakeaways']) ||
+                sc['bulletTakeaways'].length === 0 ||
+                !sc['bulletTakeaways'].every((t) => typeof t === 'string' && t.trim().length > 0)));
+
+          if (invalidShape) {
+            return reply.status(400).send({
+              success: false,
+              error: {
+                code: 'INVALID_STRUCTURED_CONTENT',
+                message: 'structuredContent must be a valid non-empty object matching draft schema expectations.',
+              },
+              timestamp: new Date().toISOString(),
+            });
+          }
+        }
+
+        const existing = await repos.drafts.getById(request.params.id);
+        if (!existing) {
+          return reply.status(404).send({
+            success: false,
+            error: {
+              code: 'NOT_FOUND',
+              message: `Content draft with id '${request.params.id}' not found`,
+            },
+            timestamp: new Date().toISOString(),
+          });
+        }
+
+        const draftWs = existing.workspaceId ?? null;
+        const callerWs = request.workspaceContext?.workspaceId ?? null;
+        if (draftWs !== callerWs) {
+          return reply.status(403).send({
+            success: false,
+            error: {
+              code: 'FORBIDDEN_WORKSPACE_ACCESS',
+              message: `Content draft '${existing.id}' does not belong to authorized workspace scope.`,
+            },
+            timestamp: new Date().toISOString(),
+          });
+        }
+
+        const resolvedBody = bodyInput.body ?? bodyInput.content;
+        const resolvedHook =
+          bodyInput.hook === undefined
+            ? undefined
+            : typeof bodyInput.hook === 'string'
+              ? { ...existing.hook, hookText: bodyInput.hook }
+              : bodyInput.hook;
+
+        const updates: Partial<
+          Pick<
+            ContentDraft,
+            'title' | 'body' | 'caption' | 'hook' | 'callToAction' | 'hashtags' | 'visualSuggestions' | 'structuredContent'
+          >
+        > = {};
+        const editedFields: string[] = [];
+
+        if (bodyInput.title !== undefined) {
+          updates.title = bodyInput.title;
+          editedFields.push('title');
+        }
+        if (resolvedBody !== undefined) {
+          updates.body = resolvedBody;
+          editedFields.push('body');
+        }
+        if (bodyInput.caption !== undefined) {
+          updates.caption = bodyInput.caption;
+          editedFields.push('caption');
+        }
+        if (resolvedHook !== undefined) {
+          updates.hook = resolvedHook;
+          editedFields.push('hook');
+        }
+        if (bodyInput.callToAction !== undefined) {
+          updates.callToAction = bodyInput.callToAction;
+          editedFields.push('callToAction');
+        }
+        if (bodyInput.hashtags !== undefined) {
+          updates.hashtags = bodyInput.hashtags;
+          editedFields.push('hashtags');
+        }
+        if (bodyInput.visualSuggestions !== undefined) {
+          updates.visualSuggestions = bodyInput.visualSuggestions;
+          editedFields.push('visualSuggestions');
+        }
+        if (bodyInput.structuredContent !== undefined) {
+          updates.structuredContent = bodyInput.structuredContent;
+          editedFields.push('structuredContent');
+        }
+
+        const combinedCopyText = [
+          updates.title ?? existing.title ?? '',
+          updates.hook?.hookText ?? existing.hook.hookText,
+          updates.body ?? existing.body,
+          updates.caption ?? existing.caption ?? '',
+          updates.callToAction ?? existing.callToAction ?? '',
+        ].join('\n');
+
+        const safetyCheck = validateDraftCopySafety(combinedCopyText);
+        if (!safetyCheck.isValid) {
+          return reply.status(400).send({
+            success: false,
+            error: {
+              code: 'CLAIM_SAFETY_VIOLATION',
+              message: `Edited draft failed claim-safety validation: ${safetyCheck.warnings.join(' ')}`,
+            },
+            timestamp: new Date().toISOString(),
+          });
+        }
+
+        if (!repos.drafts.editDraftAndSyncApprovalsAtomically) {
+          return reply.status(409).send({
+            success: false,
+            error: {
+              code: 'UNSUPPORTED_REPOSITORY',
+              message: 'Atomic draft editing is not supported by current content draft repository.',
+            },
+            timestamp: new Date().toISOString(),
+          });
+        }
+
+        try {
+          const result = await repos.drafts.editDraftAndSyncApprovalsAtomically({
+            draftId: existing.id,
+            updates,
+            editedFields,
+            editorSubject: identity.subject,
+            computeHash: (mergedDraft, latestApprovalPayload) => {
+              const rawVer = latestApprovalPayload?.['version'];
+              const version =
+                typeof rawVer === 'number' && Number.isInteger(rawVer) && rawVer > 0 ? rawVer : 1;
+              const keywordTrigger =
+                typeof latestApprovalPayload?.['keywordTrigger'] === 'string'
+                  ? (latestApprovalPayload['keywordTrigger'] as string)
+                  : undefined;
+
+              const canonicalTitle = mergedDraft.title ?? '';
+              const canonicalHookText = mergedDraft.hook.hookText;
+              const canonicalPrimaryBody = mergedDraft.body;
+              const canonicalCaption = mergedDraft.caption ?? '';
+              const canonicalCta = mergedDraft.callToAction ?? '';
+              const canonicalStructured = mergedDraft.structuredContent ?? {};
+
+              const newHash = computeCanonicalApprovalHash({
+                contentId: mergedDraft.id,
+                version,
+                title: canonicalTitle,
+                hookText: canonicalHookText,
+                primaryBody: canonicalPrimaryBody,
+                caption: canonicalCaption,
+                callToActionText: canonicalCta,
+                keywordTrigger,
+                structuredContent: canonicalStructured,
+              });
+
+              return {
+                newHash,
+                buildApprovalPayload: (existingPayload) => ({
+                  ...existingPayload,
+                  contentId: mergedDraft.id,
+                  version,
+                  title: canonicalTitle,
+                  hookText: canonicalHookText,
+                  primaryBody: canonicalPrimaryBody,
+                  caption: canonicalCaption,
+                  callToActionText: canonicalCta,
+                  ...(keywordTrigger !== undefined ? { keywordTrigger } : {}),
+                  structuredContent: canonicalStructured,
+                }),
+              };
+            },
+          });
+
+          if (!result) {
+            return reply.status(404).send({
+              success: false,
+              error: {
+                code: 'NOT_FOUND',
+                message: `Content draft with id '${request.params.id}' not found`,
+              },
+              timestamp: new Date().toISOString(),
+            });
+          }
+
+          return {
+            success: true,
+            data: result,
+            timestamp: new Date().toISOString(),
+          };
+        } catch (err: unknown) {
+          const errName = err instanceof Error ? err.name : '';
+          const errMsg = err instanceof Error ? err.message : String(err);
+          if (errName === 'ImmutableDraftError' || errName === 'DraftEditConflictError') {
+            return reply.status(409).send({
+              success: false,
+              error: {
+                code: errName === 'ImmutableDraftError' ? 'IMMUTABLE_DRAFT' : 'CONFLICT',
+                message: errMsg,
+              },
+              timestamp: new Date().toISOString(),
+            });
+          }
+          if (errName === 'CorruptedDraftStructuredContentError') {
+            return reply.status(400).send({
+              success: false,
+              error: {
+                code: 'INVALID_STRUCTURED_CONTENT',
+                message: errMsg,
+              },
+              timestamp: new Date().toISOString(),
+            });
+          }
+          throw err;
+        }
+      }
+    );
+
     // POST /v1/content-drafts
     app.post(
       '/content-drafts',
       {
         preValidation: requireAuth(authenticator, ['content:write']),
+        preHandler: async (request, reply) => {
+          const rawWsHeader = request.headers['x-workspace-id'];
+          if (rawWsHeader !== undefined) {
+            if (!options?.workspaceAuthService) {
+              return reply.status(403).send({
+                success: false,
+                error: {
+                  code: 'WORKSPACE_AUTHORIZATION_UNAVAILABLE',
+                  message: 'Workspace authorization service is not configured; workspace-scoped draft creation rejected.',
+                },
+                timestamp: new Date().toISOString(),
+              });
+            }
+            if (typeof rawWsHeader !== 'string' || rawWsHeader.trim().length === 0) {
+              return reply.status(400).send({
+                success: false,
+                error: {
+                  code: 'INVALID_WORKSPACE_HEADER',
+                  message: 'x-workspace-id header must be a non-empty string.',
+                },
+                timestamp: new Date().toISOString(),
+              });
+            }
+            const guard = requireWorkspaceMembership(options.workspaceAuthService, 'OPERATOR');
+            await guard(request, reply);
+          }
+        },
         schema: {
           body: CreateContentDraftInputSchema,
           response: {
             201: createApiResponseSchema(ContentDraftSchema),
+            400: createApiResponseSchema(z.null()),
+            403: z.object({
+              success: z.boolean(),
+              error: z.union([z.string(), z.object({ code: z.string(), message: z.string() })]),
+              timestamp: z.string(),
+            }),
           },
         },
       },
       async (request, reply) => {
-        const created = await repos.drafts.create(request.body);
+        const fullText = `${request.body.hook?.hookText || ''}\n${request.body.body || ''}\n${request.body.callToAction || ''}`;
+        const safetyCheck = validateDraftCopySafety(fullText);
+        if (!safetyCheck.isValid) {
+          return reply.status(400).send({
+            success: false,
+            error: {
+              code: 'CLAIM_SAFETY_VIOLATION',
+              message: 'Draft contains prohibited superlative claims or unverified customer testimonials.',
+            },
+            timestamp: new Date().toISOString(),
+          });
+        }
+
+        // Workspace ID is derived strictly from verified workspaceContext; untrusted body workspaceId is omitted/ignored.
+        const created = await repos.drafts.create({
+          ...request.body,
+          workspaceId: request.workspaceContext?.workspaceId ?? null,
+        });
 
         return reply.status(201).send({
           success: true,

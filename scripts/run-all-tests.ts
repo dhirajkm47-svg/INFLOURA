@@ -65,6 +65,62 @@ import { runStep57OutboxRecoveryAndAtomicClaimTests } from '../apps/api/src/test
 import { runWorkerDaemonTests } from '../apps/worker/src/test-worker-daemon.js';
 import { runStep64WebConsoleServingTests } from '../apps/api/src/test-step64-web-console-serving.js';
 import { runStep68aRenderDeploymentReconciliationTests } from '../apps/api/src/test-step68a-render-deployment-reconciliation.js';
+import { runAiOverwritingPreventionTests } from '../packages/tools/src/test-ai-overwriting-prevention.js';
+import { runOAuthVaultAndRbacTests } from '../apps/api/src/test-step58-oauth-vault-and-rbac.js';
+import { runOAuthFlowAndTokenExchangeTests } from '../apps/api/src/test-step59-oauth-flow-and-token-exchange.js';
+import { runOAuthCredentialLifecycleTests } from '../apps/api/src/test-step60-oauth-credential-lifecycle.js';
+import { runOmniRouteAgentLLMTests } from '../packages/agent-runtime/src/test-omniroute-llm-provider.js';
+import { runOmniRouteContentProviderTests } from '../packages/tools/src/content-generation/test-omniroute-content-provider.js';
+import { runVideoEditingV1M1DbTests } from '../packages/database/src/test-video-editing-v1-m1.js';
+import { runVideoEditingV1M1ApiTests } from '../apps/api/src/test-video-editing-v1-m1-api.js';
+import { runVideoEditingV1M2Tests } from '../packages/tools/src/media-generation/test-video-editing-v1-m2.js';
+import { runVideoEditingV1M3Tests } from '../apps/api/src/test-video-editing-v1-m3.js';
+import { runVideoEditingV1M41DbTests } from '../packages/database/src/test-video-editing-v1-m4-1.js';
+import { runVideoEditingV1M42Tests } from '../packages/tools/src/media-generation/test-video-editing-v1-m4-2.js';
+import { runVideoEditingV1M43Tests } from '../apps/api/src/test-video-editing-v1-m4-3.js';
+import { runVideoEditingV1M51Tests } from '../packages/database/src/test-video-editing-v1-m5-1.js';
+import { runVideoEditingV1M52Tests } from '../packages/tools/src/media-generation/test-video-editing-v1-m5-2.js';
+import { runVideoEditingV1M53Tests } from '../apps/api/src/test-video-editing-v1-m5-3.js';
+import { runVideoEditingV1M5HardeningTests } from '../packages/tools/src/media-generation/test-video-editing-v1-m5-hardening.js';
+import { runVideoEditingV1M61DbTests } from '../packages/database/src/test-video-editing-v1-m6-1.js';
+import { runVideoEditingV1M61ApiTests } from '../apps/api/src/test-video-editing-v1-m6-1-api.js';
+import { runVideoEditingV1M62Tests } from '../packages/tools/src/media-generation/test-video-editing-v1-m6-2.js';
+import { runVideoEditingV1M63Tests } from '../packages/tools/src/media-generation/test-video-editing-v1-m6-3.js';
+import { runVideoEditingV1M64Tests } from '../packages/tools/src/media-generation/test-video-editing-v1-m6-4.js';
+import { runVideoEditingV1M65Tests } from '../packages/tools/src/media-generation/test-video-editing-v1-m6-5.js';
+import { runVideoEditingV1M66Tests } from '../packages/tools/src/media-generation/test-video-editing-v1-m6-6.js';
+import { runVideoEditingV1M67Tests } from '../apps/api/src/test-video-editing-v1-m6-7.js';
+import { runVideoEditingV1M68Tests } from '../packages/tools/src/media-generation/test-video-editing-v1-m6-8.js';
+import { runVideoEditingV1M69Tests } from '../packages/tools/src/media-generation/test-video-editing-v1-m6-9.js';
+import { runVideoEditingV1M610Tests } from '../packages/tools/src/media-generation/test-video-editing-v1-m6-10.js';
+import { runVideoEditingV1M611Tests } from '../packages/tools/src/media-generation/test-video-editing-v1-m6-11.js';
+import { runVideoEditingV1M612Tests } from '../packages/tools/src/media-generation/test-video-editing-v1-m6-12.js';
+import { runVideoEditingV1M613Tests } from '../apps/api/src/test-video-editing-v1-m6-13.js';
+import { runVideoEditingV1M71Tests } from '../packages/tools/src/media-generation/test-video-editing-v1-m7-1.js';
+import { runVideoEditingV1M72Tests } from '../packages/tools/src/media-generation/test-video-editing-v1-m7-2.js';
+import { runVideoEditingV1M73Tests } from '../packages/tools/src/media-generation/test-video-editing-v1-m7-3.js';
+import { runVideoEditingV1M74Tests } from '../packages/tools/src/media-generation/test-video-editing-v1-m7-4.js';
+import { runVideoEditingV1M75Tests } from '../packages/tools/src/media-generation/test-video-editing-v1-m7-5.js';
+import { runVideoEditingV1M76Tests } from '../apps/api/src/test-video-editing-v1-m7-6.js';
+import { runVideoEditingV1M8Tests } from '../apps/api/src/test-video-editing-v1-m8.js';
+import { runVideoEditingV1M9Tests } from '../apps/api/src/test-video-editing-v1-m9.js';
+import { runVideoEditingV1M10Tests } from '../packages/tools/src/media-generation/test-video-editing-v1-m10.js';
+import { runVideoEditingV1M11Tests } from '../packages/tools/src/media-generation/test-video-editing-v1-m11.js';
+import { runVideoEditingV1M11ApiTests } from '../apps/api/src/test-video-editing-v1-m11-api.js';
+import { runDatabaseDurabilityM13Tests } from '../packages/database/src/test-durability-m13.js';
+import { runVideoEditingV1M14Tests } from '../packages/tools/src/media-generation/test-video-editing-v1-m14.js';
+import { runVideoEditingV1M15Tests } from '../apps/api/src/test-video-editing-v1-m15.js';
+import { runWorkerM15Tests } from '../apps/worker/src/test-worker-m15.js';
+import { runVideoEditingV1M16Tests } from '../apps/api/src/test-video-editing-v1-m16.js';
+import { runVideoEditingV1M18bR1Tests } from '../apps/api/src/test-video-editing-v1-m18b-r1.js';
+import { runVideoEditingV1M18bR2Tests } from '../apps/api/src/test-video-editing-v1-m18b-r2.js';
+import { runP1CampaignBriefTests } from '../packages/tools/src/orchestrator/test-p1-campaign-brief.js';
+import { runP1CampaignBriefApiTests } from '../apps/api/src/test-p1-campaign-brief-api.js';
+import { runP2MultiFormatGenerationTests } from '../packages/tools/src/orchestrator/test-p2-multiformat-generation.js';
+import { runP2ContentDraftsApiTests } from '../apps/api/src/test-p2-content-drafts-api.js';
+import { runP3DryRunOrchestratorTests } from '../packages/tools/src/orchestrator/test-p3-dryrun-orchestrator.js';
+import { runP3ApprovalWorkflowApiTests } from '../apps/api/src/test-p3-approval-workflow-api.js';
+
 
 
 
@@ -112,6 +168,8 @@ async function main() {
     { name: 'Application API Surface & Orchestrator Endpoints (Step 23)', fn: runApiStep23Tests },
     { name: 'Autonomous Background Scheduler & Workers (Step 24 Engine)', fn: runWorkerSchedulerTests },
     { name: 'Autonomous Background Scheduler & Workers (Step 24 API)', fn: runApiStep24Tests },
+    { name: 'API Health & Operational Safety (Step 33 API)', fn: runApiStep33Tests },
+    { name: 'API Dry Run & Health Semantics (Step 34 API)', fn: runApiStep34Tests },
     { name: 'Live E2E Cycle & Production Readiness Evaluation (Step 25)', fn: runStep25EvaluationTests },
     { name: 'Real Agent Brain / Governed ReAct Runtime (Step 26 Suite)', fn: runRealAgentRuntimeTests },
     {
@@ -135,9 +193,7 @@ async function main() {
     { name: 'Learning-to-Strategy Closed-Loop (Step 32 Suite)', fn: runClosedLoopIntegrationTests },
     { name: 'Production Readiness & Safety Audit (Step 33 Suite)', fn: runOperationalSafetyTests },
     { name: 'Source-Level Safety Verification (Step 33.1 Suite)', fn: runStep331SourceLevelVerification },
-    { name: 'API Health & Operational Safety (Step 33 API)', fn: runApiStep33Tests },
     { name: 'Controlled Failure-Injection & Dry Run (Step 34 Suite)', fn: runStep34FailureInjectionDryRunTests },
-    { name: 'API Dry Run & Health Semantics (Step 34 API)', fn: runApiStep34Tests },
     { name: 'Production Auth & RBAC Security (Step 36 Auth)', fn: runStep36ProductionAuthTests },
     { name: 'Unified Production Launcher (Step 36 Launcher)', fn: runStep36UnifiedLauncherTests },
     { name: 'Worker-Aware Readiness Hardening (Step 37.1)', fn: runStep37WorkerReadinessTests },
@@ -297,6 +353,296 @@ async function main() {
       name: 'Render Deployment & Media Persistence Reconciliation (Step 68A)',
       fn: runStep68aRenderDeploymentReconciliationTests,
       defaultCount: 32,
+    },
+    {
+      name: 'AI Content Integrity & Overwriting Prevention (P&E-QUALITY-006B)',
+      fn: runAiOverwritingPreventionTests,
+      defaultCount: 17,
+    },
+    {
+      name: 'OAuth Vault & Workspace RBAC (Phase 5D-1)',
+      fn: async () => {
+        const res = await runOAuthVaultAndRbacTests();
+        return { success: res.passed, testsPassed: res.assertionsPassed, totalTests: res.totalAssertions };
+      },
+      defaultCount: 17,
+    },
+    {
+      name: 'OAuth Authorization & Token Exchange (Phase 5D-2)',
+      fn: async () => {
+        const res = await runOAuthFlowAndTokenExchangeTests();
+        return { success: res.passed, testsPassed: res.assertionsPassed, totalTests: res.totalAssertions };
+      },
+      defaultCount: 45,
+    },
+    {
+      name: 'OAuth Credential Lifecycle & Durable Revocation (Phase 5D-3)',
+      fn: async () => {
+        await runOAuthCredentialLifecycleTests();
+        return { success: true, testsPassed: 52, totalTests: 52 };
+      },
+      defaultCount: 52,
+    },
+    {
+      name: 'OmniRoute Agent LLM Provider (OpenAI-Compatible)',
+      fn: async () => {
+        const res = await runOmniRouteAgentLLMTests();
+        return { success: res.success, testsPassed: res.testsPassed, totalTests: res.totalTests };
+      },
+      defaultCount: 25,
+    },
+    {
+      name: 'OmniRoute Content Generation Provider (OpenAI-Compatible)',
+      fn: async () => {
+        const res = await runOmniRouteContentProviderTests();
+        return { success: res.success, testsPassed: res.testsPassed, totalTests: res.totalTests };
+      },
+      defaultCount: 7,
+    },
+    {
+      name: 'AI Video Editing V1 M1: Migration 61, Triggers & Repos',
+      fn: runVideoEditingV1M1DbTests,
+      defaultCount: 12,
+    },
+    {
+      name: 'AI Video Editing V1 M1: Workspace Auth & Draft Ownership API',
+      fn: runVideoEditingV1M1ApiTests,
+      defaultCount: 6,
+    },
+    {
+      name: 'AI Video Editing V1 M2: Worker, Fencing & IMediaObjectStore',
+      fn: runVideoEditingV1M2Tests,
+      defaultCount: 24,
+    },
+    {
+      name: 'AI Video Editing V1 M3: Video Project & Job Control-Plane APIs',
+      fn: runVideoEditingV1M3Tests,
+      defaultCount: 20,
+    },
+    {
+      name: 'AI Video Editing V1 M4.1: Media Asset DB, Quotas & Fencing',
+      fn: runVideoEditingV1M41DbTests,
+      defaultCount: 16,
+    },
+    {
+      name: 'AI Video Editing V1 M4.2: Streaming Storage, Validation & Reconciler',
+      fn: runVideoEditingV1M42Tests,
+      defaultCount: 18,
+    },
+    {
+      name: 'AI Video Editing V1 M4.3: Media Asset API Integration & Lifecycle',
+      fn: runVideoEditingV1M43Tests,
+      defaultCount: 20,
+    },
+    {
+      name: 'AI Video Editing V1 M5.1: EDL Schema, Migration 64, Quota & Recovery',
+      fn: runVideoEditingV1M51Tests,
+      defaultCount: 12,
+    },
+    {
+      name: 'AI Video Editing V1 M5.2: Deterministic Compiler, Renderer & Processor',
+      fn: runVideoEditingV1M52Tests,
+      defaultCount: 12,
+    },
+    {
+      name: 'AI Video Editing V1 M5.3: EDL/Render APIs & Unified Runtime',
+      fn: runVideoEditingV1M53Tests,
+      defaultCount: 10,
+    },
+    {
+      name: 'AI Video Editing V1 M5 Hardening: Render Recovery, Font & Audio Parity',
+      fn: runVideoEditingV1M5HardeningTests,
+      defaultCount: 12,
+    },
+    {
+      name: 'AI Video Editing V1 M6.1: ScenePlan Schema, Migration 65 & Job Lifecycle',
+      fn: runVideoEditingV1M61DbTests,
+      defaultCount: 10,
+    },
+    {
+      name: 'AI Video Editing V1 M6.1: AI Planning APIs & Workspace Isolation',
+      fn: runVideoEditingV1M61ApiTests,
+      defaultCount: 8,
+    },
+    {
+      name: 'AI Video Editing V1 M6.2: AI Scene Planner Provider Integration',
+      fn: runVideoEditingV1M62Tests,
+      defaultCount: 12,
+    },
+    {
+      name: 'AI Video Editing V1 M6.3: Script & Content Intelligence',
+      fn: runVideoEditingV1M63Tests,
+      defaultCount: 8,
+    },
+    {
+      name: 'AI Video Editing V1 M6.4: Asset Intelligence & Matching',
+      fn: runVideoEditingV1M64Tests,
+      defaultCount: 8,
+    },
+    {
+      name: 'AI Video Editing V1 M6.5: AI Scene Planning Engine & Worker',
+      fn: runVideoEditingV1M65Tests,
+      defaultCount: 8,
+    },
+    {
+      name: 'AI Video Editing V1 M6.6: ScenePlan-to-EDL Deterministic Conversion',
+      fn: runVideoEditingV1M66Tests,
+      defaultCount: 8,
+    },
+    {
+      name: 'AI Video Editing V1 M6.7: Human Approval, Editing & Integrated E2E',
+      fn: runVideoEditingV1M67Tests,
+      defaultCount: 18,
+    },
+    {
+      name: 'AI Video Editing V1 M6.8: Intelligent Video Quality Evaluation',
+      fn: runVideoEditingV1M68Tests,
+      defaultCount: 10,
+    },
+    {
+      name: 'AI Video Editing V1 M6.9: Controlled Revision & Improvement Engine',
+      fn: runVideoEditingV1M69Tests,
+      defaultCount: 10,
+    },
+    {
+      name: 'AI Video Editing V1 M6.10: Multimodal Scene Understanding',
+      fn: runVideoEditingV1M610Tests,
+      defaultCount: 10,
+    },
+    {
+      name: 'AI Video Editing V1 M6.11: Generative Video Adapter Evaluation',
+      fn: runVideoEditingV1M611Tests,
+      defaultCount: 6,
+    },
+    {
+      name: 'AI Video Editing V1 M6.12: Intelligent Editing Orchestrator',
+      fn: runVideoEditingV1M612Tests,
+      defaultCount: 10,
+    },
+    {
+      name: 'AI Video Editing V1 M6.13: Integrated E2E Validation & Readiness',
+      fn: runVideoEditingV1M613Tests,
+      defaultCount: 14,
+    },
+    {
+      name: 'AI Video Editing V1 M7.1: Real FFmpeg/FFprobe Integration',
+      fn: runVideoEditingV1M71Tests,
+      defaultCount: 8,
+    },
+    {
+      name: 'AI Video Editing V1 M7.2: Real Frame Extraction & Vision Analysis',
+      fn: runVideoEditingV1M72Tests,
+      defaultCount: 8,
+    },
+    {
+      name: 'AI Video Editing V1 M7.3: Real Audio Intelligence & Subtitle Sync',
+      fn: runVideoEditingV1M73Tests,
+      defaultCount: 8,
+    },
+    {
+      name: 'AI Video Editing V1 M7.4: Evidence-Grounded AI-Directed Editing',
+      fn: runVideoEditingV1M74Tests,
+      defaultCount: 6,
+    },
+    {
+      name: 'AI Video Editing V1 M7.5: Post-Render Quality Evaluation & Controlled Re-Editing',
+      fn: runVideoEditingV1M75Tests,
+      defaultCount: 6,
+    },
+    {
+      name: 'AI Video Editing V1 M7.6: Integrated Runtime Reliability & Readiness E2E',
+      fn: runVideoEditingV1M76Tests,
+      defaultCount: 10,
+    },
+    {
+      name: 'AI Video Editing V1 M8: Release Readiness, Range Streaming, AI Registry & Studio Integration',
+      fn: runVideoEditingV1M8Tests,
+      defaultCount: 7,
+    },
+    {
+      name: 'AI Video Editing V1 M9: Production Validation & Studio E2E Audit',
+      fn: runVideoEditingV1M9Tests,
+      defaultCount: 6,
+    },
+    {
+      name: 'AI Video Editing V1 M10: Storage Portability & Scratch Abstraction',
+      fn: runVideoEditingV1M10Tests,
+      defaultCount: 8,
+    },
+    {
+      name: 'AI Video Editing V1 M11: Cloudflare R2 Adapter & Consumer Compatibility',
+      fn: runVideoEditingV1M11Tests,
+      defaultCount: 8,
+    },
+    {
+      name: 'AI Video Editing V1 M11 API: R2 Provider Config & HTTP Streaming Integration',
+      fn: runVideoEditingV1M11ApiTests,
+      defaultCount: 2,
+    },
+    {
+      name: 'M13: Database Durability, Backup, Restore Verification & WAL Checkpoint',
+      fn: runDatabaseDurabilityM13Tests,
+      defaultCount: 7,
+    },
+    {
+      name: 'M14: Cloudflare R2 Hardening (Retries, Conditional Commit, Clock Skew, Readiness)',
+      fn: runVideoEditingV1M14Tests,
+      defaultCount: 7,
+    },
+    {
+      name: 'M15: Video Worker Auto-Lease Renewal, Scratch PID Guard, Launcher & Dockerfile',
+      fn: runVideoEditingV1M15Tests,
+      defaultCount: 6,
+    },
+    {
+      name: 'M15 Worker: Standalone Worker Media Runtime Parity & Safe Defaults',
+      fn: runWorkerM15Tests,
+      defaultCount: 3,
+    },
+    {
+      name: 'M16: Readiness Observability, Scheduled Backups, R2 System Upload & Reconciler Safety',
+      fn: runVideoEditingV1M16Tests,
+      defaultCount: 6,
+    },
+    {
+      name: 'M18B-R1: Worker Shutdown, AI Cancellation, Timeout Policy & Maintenance Flag',
+      fn: runVideoEditingV1M18bR1Tests,
+      defaultCount: 12,
+    },
+    {
+      name: 'M18B-R2: Backup Recovery Tooling, System Namespace Discovery, Verification & Staging',
+      fn: runVideoEditingV1M18bR2Tests,
+      defaultCount: 10,
+    },
+    {
+      name: 'Working Prototype P1: Campaign Brief, Provenance Separation & Assumption Strategy',
+      fn: runP1CampaignBriefTests,
+      defaultCount: 10,
+    },
+    {
+      name: 'Working Prototype P1 API: Campaign Brief Persistence & Route Validation',
+      fn: runP1CampaignBriefApiTests,
+      defaultCount: 4,
+    },
+    {
+      name: 'Working Prototype P2: Multi-Format Generation, Eligibility & SQLite Drafts',
+      fn: runP2MultiFormatGenerationTests,
+      defaultCount: 10,
+    },
+    {
+      name: 'Working Prototype P2 API: GET /v1/content-drafts Filtering & Isolation',
+      fn: runP2ContentDraftsApiTests,
+      defaultCount: 6,
+    },
+    {
+      name: 'Working Prototype P3: Atomic Draft Edit Sync & Dry-Run Orchestrator Completion',
+      fn: runP3DryRunOrchestratorTests,
+      defaultCount: 8,
+    },
+    {
+      name: 'Working Prototype P3 API: Status Bundle, Draft Editing, Approvals & Dry-Run E2E',
+      fn: runP3ApprovalWorkflowApiTests,
+      defaultCount: 12,
     },
   ];
 

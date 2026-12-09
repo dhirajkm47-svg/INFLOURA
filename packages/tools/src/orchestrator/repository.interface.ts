@@ -53,6 +53,12 @@ export interface ICycleRepository {
     state: CycleState,
     updates?: Partial<Omit<MarketingCycle, 'id' | 'createdAt'>>
   ): Promise<MarketingCycle>;
+  compareAndSetCycleState?(
+    id: string,
+    expectedState: CycleState,
+    newState: CycleState,
+    updates?: Partial<Omit<MarketingCycle, 'id' | 'createdAt'>>
+  ): Promise<MarketingCycle | null>;
 
   createStage(data: CreateStageData): Promise<CycleStage>;
   getStageById(id: string): Promise<CycleStage | null>;

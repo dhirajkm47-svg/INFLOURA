@@ -43,11 +43,14 @@ export function classifyOpportunityType(trend: TrendSignal): OpportunityType {
 export function selectRecommendedDirection(
   _trend: TrendSignal,
   opportunityType: OpportunityType,
-  isSensitive: boolean
+  isSensitive: boolean,
+  brandName: string = 'InstaFlow'
 ): RecommendedDirection {
   if (isSensitive) {
     return 'MONITOR_ONLY';
   }
+
+  const isLegacyInstaFlow = brandName === 'InstaFlow';
 
   switch (opportunityType) {
     case 'PAIN_POINT_SOLUTION':
@@ -58,14 +61,15 @@ export function selectRecommendedDirection(
       return 'CAPTURE_EXISTING_DEMAND';
     case 'CONTRAST_POSITIONING':
     case 'INDUSTRY_COMMENTARY':
+      return isLegacyInstaFlow ? 'POSITION_INSTAFLOW_AROUND_TREND' : 'CREATE_EDUCATIONAL_CONTENT';
     case 'TREND_JACKING':
-      return 'POSITION_INSTAFLOW_AROUND_TREND';
+      return isLegacyInstaFlow ? 'POSITION_INSTAFLOW_AROUND_TREND' : 'CAPTURE_EXISTING_DEMAND';
     case 'AUDIENCE':
       return 'TEST_NEW_AUDIENCE_SEGMENT';
     case 'DISTRIBUTION':
       return 'TEST_DISTRIBUTION_CHANNEL';
     default:
-      return 'POSITION_INSTAFLOW_AROUND_TREND';
+      return isLegacyInstaFlow ? 'POSITION_INSTAFLOW_AROUND_TREND' : 'CREATE_EDUCATIONAL_CONTENT';
   }
 }
 
@@ -78,68 +82,112 @@ export function generateDirectionDetails(
   targetAudience: TargetAudience,
   _targetOutcome: TargetOutcome,
   isSensitive: boolean,
-  warnings: string[]
+  warnings: string[],
+  brandContext?: { brandName: string; primaryFocus: string }
 ): RecommendedDirectionDetails {
-  const strategicDirection = selectRecommendedDirection(trend, opportunityType, isSensitive);
-
+  const brandName = brandContext?.brandName?.trim() || 'InstaFlow';
+  const strategicDirection = selectRecommendedDirection(trend, opportunityType, isSensitive, brandName);
+  const primaryFocus = brandContext?.primaryFocus?.trim() || 'Instagram DM Automation';
+  const isLegacyInstaFlow = brandName === 'InstaFlow';
 
   const cleanTitle = trend.title.replace(/["\n\r]/g, '').trim();
+  const audienceLabel = targetAudience.toLowerCase().replace('_', ' ');
 
-  let contentAngle = `Position InstaFlow as the streamlined solution for ${cleanTitle} for ${targetAudience.toLowerCase().replace('_', ' ')}.`;
-  let ctaType = 'DM_KEYWORD';
-  const positioningPillars: string[] = ['Instagram DM Automation', 'Creator Pipeline Growth'];
+  let contentAngle = isLegacyInstaFlow
+    ? `Position InstaFlow as the streamlined solution for ${cleanTitle} for ${audienceLabel}.`
+    : `Position ${brandName} around "${primaryFocus}" in relation to ${cleanTitle} for ${audienceLabel}.`;
+  let ctaType = isLegacyInstaFlow ? 'DM_KEYWORD' : 'VISIT_WEBSITE';
+  const positioningPillars: string[] = isLegacyInstaFlow
+    ? ['Instagram DM Automation', 'Creator Pipeline Growth']
+    : [brandName, primaryFocus];
   const suggestedFormats: string[] = ['REEL_CAROUSEL', 'LINKEDIN_THREAD'];
   const hookHypotheses: string[] = [];
   const cautionNotes: string[] = [...warnings];
 
   switch (opportunityType) {
     case 'PAIN_POINT_SOLUTION':
-      contentAngle = `Demonstrate how automated Instagram DMs solve the manual follow-up problem highlighted by "${cleanTitle}".`;
-      positioningPillars.push('Time Savings', 'Lead Conversion');
+      contentAngle = isLegacyInstaFlow
+        ? `Demonstrate how automated Instagram DMs solve the manual follow-up problem highlighted by "${cleanTitle}".`
+        : `Demonstrate how ${brandName} solves the customer pain point highlighted by "${cleanTitle}".`;
+      positioningPillars.push(isLegacyInstaFlow ? 'Time Savings' : 'Problem Resolution', 'Audience Outcomes');
       suggestedFormats.push('BEFORE_AFTER_VIDEO', 'STEP_BY_STEP_CAROUSEL');
-      hookHypotheses.push(`Still doing manual DMs on Instagram? Here is how to automate lead capture in 3 steps.`);
-      ctaType = 'DM_KEYWORD_LEAD_MAGNET';
+      hookHypotheses.push(
+        isLegacyInstaFlow
+          ? `Still doing manual DMs on Instagram? Here is how to automate lead capture in 3 steps.`
+          : `Struggling with ${cleanTitle}? Here is how ${brandName} addresses the core bottleneck.`
+      );
+      ctaType = isLegacyInstaFlow ? 'DM_KEYWORD_LEAD_MAGNET' : 'LEARN_MORE';
       break;
 
     case 'EDUCATIONAL_AUTHORITY':
-      contentAngle = `Break down the tactical playbook for ${cleanTitle}, establishing InstaFlow as the technical authority.`;
-      positioningPillars.push('Creator Playbook', 'Workflow Blueprint');
+      contentAngle = isLegacyInstaFlow
+        ? `Break down the tactical playbook for ${cleanTitle}, establishing InstaFlow as the technical authority.`
+        : `Break down a practical educational guide for ${cleanTitle}, establishing ${brandName} as a credible authority.`;
+      positioningPillars.push('Audience Education', 'Practical Playbook');
       suggestedFormats.push('TECHNICAL_BREAKDOWN', 'INFOGRAPHIC');
-      hookHypotheses.push(`The exact Instagram DM automation framework top creators are using right now.`);
-      ctaType = 'FREE_GUIDE_KEYWORD';
+      hookHypotheses.push(
+        isLegacyInstaFlow
+          ? `The exact Instagram DM automation framework top creators are using right now.`
+          : `A practical breakdown of ${cleanTitle} for ${audienceLabel}.`
+      );
+      ctaType = isLegacyInstaFlow ? 'FREE_GUIDE_KEYWORD' : 'SAVE_FOR_LATER';
       break;
 
     case 'FEATURE_SPOTLIGHT':
-      contentAngle = `Highlight InstaFlow's native Instagram comment-to-DM trigger specifically solving ${cleanTitle}.`;
-      positioningPillars.push('Native Platform Capabilities', 'Instant Delivery');
+      contentAngle = isLegacyInstaFlow
+        ? `Highlight InstaFlow's native Instagram comment-to-DM trigger specifically solving ${cleanTitle}.`
+        : `Highlight how ${brandName}'s offering ("${primaryFocus}") directly addresses ${cleanTitle}.`;
+      positioningPillars.push('Core Product Value', 'Audience Fit');
       suggestedFormats.push('SCREEN_RECORDING_DEMO', 'PRODUCT_REEL');
-      hookHypotheses.push(`Watch what happens when someone comments on your Instagram reel.`);
-      ctaType = 'SIGNUP_FREE_TRIAL';
+      hookHypotheses.push(
+        isLegacyInstaFlow
+          ? `Watch what happens when someone comments on your Instagram reel.`
+          : `See how ${brandName} applies ${primaryFocus} to address ${cleanTitle}.`
+      );
+      ctaType = isLegacyInstaFlow ? 'SIGNUP_FREE_TRIAL' : 'LEARN_MORE';
       break;
 
     case 'CONTRAST_POSITIONING':
-      contentAngle = `Contrast traditional slow lead capture methods against InstaFlow's instant DM automation response rates.`;
-      positioningPillars.push('Conversion Rate Lift', 'Modern vs Legacy Funnels');
+      contentAngle = isLegacyInstaFlow
+        ? `Contrast traditional slow lead capture methods against InstaFlow's instant DM automation response rates.`
+        : `Contrast conventional approaches against ${brandName}'s focus on ${primaryFocus} for ${cleanTitle}.`;
+      positioningPillars.push('Differentiation', 'Modern vs Legacy Approaches');
       suggestedFormats.push('COMPARISON_CHART', 'CASE_STUDY_CAROUSEL');
-      hookHypotheses.push(`Why link-in-bio is losing conversions to automated DM keyword funnels.`);
-      ctaType = 'TRY_INSTAFLOW';
+      hookHypotheses.push(
+        isLegacyInstaFlow
+          ? `Why link-in-bio is losing conversions to automated DM keyword funnels.`
+          : `What sets ${brandName}'s approach apart when tackling ${cleanTitle}.`
+      );
+      ctaType = isLegacyInstaFlow ? 'TRY_INSTAFLOW' : 'VISIT_WEBSITE';
       break;
 
     case 'INDUSTRY_COMMENTARY':
-      contentAngle = `Analyze the macro shift in ${cleanTitle} and how modern creators can capitalize using automated workflows.`;
-      positioningPillars.push('Macro Trends', 'Creator Monetization');
+      contentAngle = isLegacyInstaFlow
+        ? `Analyze the macro shift in ${cleanTitle} and how modern creators can capitalize using automated workflows.`
+        : `Analyze the shift around ${cleanTitle} and what it implies for ${brandName}'s audience.`;
+      positioningPillars.push('Category Insights', 'Audience Shifts');
       suggestedFormats.push('OPINION_ESSAY', 'EXPLAINER_VIDEO');
-      hookHypotheses.push(`Instagram just changed the game for creators. Here is what you need to know.`);
+      hookHypotheses.push(
+        isLegacyInstaFlow
+          ? `Instagram just changed the game for creators. Here is what you need to know.`
+          : `Here is what ${cleanTitle} signals for ${audienceLabel} right now.`
+      );
       ctaType = 'SUBSCRIBE_NEWSLETTER';
       break;
 
     case 'TREND_JACKING':
     default:
-      contentAngle = `Leverage the trending discussion around "${cleanTitle}" by connecting it directly to Instagram lead automation.`;
-      positioningPillars.push('Timely Marketing', 'Creator Monetization');
+      contentAngle = isLegacyInstaFlow
+        ? `Leverage the trending discussion around "${cleanTitle}" by connecting it directly to Instagram lead automation.`
+        : `Connect the timely discussion around "${cleanTitle}" with ${brandName}'s focus on ${primaryFocus}.`;
+      positioningPillars.push('Timely Relevance', 'Audience Alignment');
       suggestedFormats.push('TREND_REEL', 'STORY_SERIES');
-      hookHypotheses.push(`Everyone is talking about ${cleanTitle}—here is how to turn that attention into actual leads.`);
-      ctaType = 'DM_KEYWORD';
+      hookHypotheses.push(
+        isLegacyInstaFlow
+          ? `Everyone is talking about ${cleanTitle}—here is how to turn that attention into actual leads.`
+          : `What "${cleanTitle}" means for ${audienceLabel} evaluating ${brandName}.`
+      );
+      ctaType = isLegacyInstaFlow ? 'DM_KEYWORD' : 'LEARN_MORE';
       break;
   }
 

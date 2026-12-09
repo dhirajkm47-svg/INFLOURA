@@ -43,7 +43,8 @@ export type VideoRenderErrorCode =
   | 'DURATION_EXCEEDED'
   | 'INVALID_CANVAS'
   | 'VERIFICATION_FAILED'
-  | 'CONCURRENCY_CONFLICT';
+  | 'CONCURRENCY_CONFLICT'
+  | 'INSUFFICIENT_DISK_SPACE';
 
 export class VideoRenderError extends Error {
   constructor(

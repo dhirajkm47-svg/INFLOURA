@@ -12,6 +12,7 @@ export const WorkerConfigSchema = z.object({
   WORKER_CONCURRENCY_LIMIT: z.coerce.number().int().min(1).max(20).default(1),
   WORKER_LEASE_DURATION_MS: z.coerce.number().int().min(10000).max(3600000).default(300_000),
   WORKER_SHUTDOWN_TIMEOUT_MS: z.coerce.number().int().min(100).max(120000).default(10000),
+  VIDEO_WORKER_SHUTDOWN_TIMEOUT_MS: z.coerce.number().int().min(50).max(150000).default(65000),
   WORKER_MEDIA_MAINTENANCE_ENABLED: z
     .union([
       z.boolean(),
@@ -27,6 +28,26 @@ export const WorkerConfigSchema = z.object({
       }),
     ])
     .default(false),
+  VIDEO_EDITING_WORKER_ENABLED: z
+    .union([z.boolean(), z.string()])
+    .transform((val) => val === true || val === 'true')
+    .default(false),
+  AI_SCENE_PLANNING_WORKER_ENABLED: z
+    .union([z.boolean(), z.string()])
+    .transform((val) => val === true || val === 'true')
+    .default(false),
+  FFMPEG_PATH: z.string().min(1).optional(),
+  FFPROBE_PATH: z.string().min(1).optional(),
+  INFLOURA_MEDIA_LIMITS_PROFILE: z.enum(['default', 'render_free']).optional(),
+  INFLOURA_MEDIA_STORAGE_PROVIDER: z.enum(['local', 'r2']).optional(),
+  INFLOURA_R2_ACCOUNT_ID: z.string().min(1).optional(),
+  INFLOURA_R2_BUCKET: z.string().min(1).optional(),
+  INFLOURA_R2_ACCESS_KEY_ID: z.string().min(1).optional(),
+  INFLOURA_R2_SECRET_ACCESS_KEY: z.string().min(1).optional(),
+  INFLOURA_R2_ENDPOINT: z.string().min(1).optional(),
+  INFLOURA_R2_REGION: z.string().min(1).optional(),
+  INFLOURA_R2_KEY_PREFIX: z.string().min(1).optional(),
+  INFLOURA_R2_SCRATCH_DIR: z.string().min(1).optional(),
   INSTAGRAM_EXECUTION_MODE: z.enum(['MOCK', 'CONTROLLED_INTEGRATION', 'LIVE']).default('MOCK'),
   INSTAGRAM_EXECUTION_ENABLED: z
     .union([z.boolean(), z.string()])
@@ -50,8 +71,31 @@ export function loadWorkerConfig(overrides?: Partial<WorkerConfig>): WorkerConfi
     WORKER_CONCURRENCY_LIMIT: overrides?.WORKER_CONCURRENCY_LIMIT ?? process.env.WORKER_CONCURRENCY_LIMIT,
     WORKER_LEASE_DURATION_MS: overrides?.WORKER_LEASE_DURATION_MS ?? process.env.WORKER_LEASE_DURATION_MS,
     WORKER_SHUTDOWN_TIMEOUT_MS: overrides?.WORKER_SHUTDOWN_TIMEOUT_MS ?? process.env.WORKER_SHUTDOWN_TIMEOUT_MS,
+    VIDEO_WORKER_SHUTDOWN_TIMEOUT_MS:
+      overrides?.VIDEO_WORKER_SHUTDOWN_TIMEOUT_MS ?? process.env.VIDEO_WORKER_SHUTDOWN_TIMEOUT_MS,
     WORKER_MEDIA_MAINTENANCE_ENABLED:
       overrides?.WORKER_MEDIA_MAINTENANCE_ENABLED ?? process.env.WORKER_MEDIA_MAINTENANCE_ENABLED,
+    VIDEO_EDITING_WORKER_ENABLED:
+      overrides?.VIDEO_EDITING_WORKER_ENABLED ?? process.env.VIDEO_EDITING_WORKER_ENABLED,
+    AI_SCENE_PLANNING_WORKER_ENABLED:
+      overrides?.AI_SCENE_PLANNING_WORKER_ENABLED ?? process.env.AI_SCENE_PLANNING_WORKER_ENABLED,
+    FFMPEG_PATH: overrides?.FFMPEG_PATH ?? process.env.FFMPEG_PATH,
+    FFPROBE_PATH: overrides?.FFPROBE_PATH ?? process.env.FFPROBE_PATH,
+    INFLOURA_MEDIA_LIMITS_PROFILE:
+      overrides?.INFLOURA_MEDIA_LIMITS_PROFILE ?? process.env.INFLOURA_MEDIA_LIMITS_PROFILE,
+    INFLOURA_MEDIA_STORAGE_PROVIDER:
+      overrides?.INFLOURA_MEDIA_STORAGE_PROVIDER ?? process.env.INFLOURA_MEDIA_STORAGE_PROVIDER,
+    INFLOURA_R2_ACCOUNT_ID: overrides?.INFLOURA_R2_ACCOUNT_ID ?? process.env.INFLOURA_R2_ACCOUNT_ID,
+    INFLOURA_R2_BUCKET: overrides?.INFLOURA_R2_BUCKET ?? process.env.INFLOURA_R2_BUCKET,
+    INFLOURA_R2_ACCESS_KEY_ID:
+      overrides?.INFLOURA_R2_ACCESS_KEY_ID ?? process.env.INFLOURA_R2_ACCESS_KEY_ID,
+    INFLOURA_R2_SECRET_ACCESS_KEY:
+      overrides?.INFLOURA_R2_SECRET_ACCESS_KEY ?? process.env.INFLOURA_R2_SECRET_ACCESS_KEY,
+    INFLOURA_R2_ENDPOINT: overrides?.INFLOURA_R2_ENDPOINT ?? process.env.INFLOURA_R2_ENDPOINT,
+    INFLOURA_R2_REGION: overrides?.INFLOURA_R2_REGION ?? process.env.INFLOURA_R2_REGION,
+    INFLOURA_R2_KEY_PREFIX: overrides?.INFLOURA_R2_KEY_PREFIX ?? process.env.INFLOURA_R2_KEY_PREFIX,
+    INFLOURA_R2_SCRATCH_DIR:
+      overrides?.INFLOURA_R2_SCRATCH_DIR ?? process.env.INFLOURA_R2_SCRATCH_DIR,
     INSTAGRAM_EXECUTION_MODE: overrides?.INSTAGRAM_EXECUTION_MODE ?? process.env.INSTAGRAM_EXECUTION_MODE,
     INSTAGRAM_EXECUTION_ENABLED: overrides?.INSTAGRAM_EXECUTION_ENABLED ?? process.env.INSTAGRAM_EXECUTION_ENABLED,
     INFLOURA_INSTAFLOW_PROVIDER: overrides?.INFLOURA_INSTAFLOW_PROVIDER ?? process.env.INFLOURA_INSTAFLOW_PROVIDER,
@@ -68,6 +112,23 @@ export function loadWorkerConfig(overrides?: Partial<WorkerConfig>): WorkerConfi
   }
 
   const config = parseResult.data;
+
+  // Fail-closed R2 validation parity with apps/api/src/config/env.ts
+  if (config.INFLOURA_MEDIA_STORAGE_PROVIDER === 'r2') {
+    if (!config.INFLOURA_R2_BUCKET?.trim()) {
+      throw new Error('INFLOURA_R2_BUCKET must be configured when INFLOURA_MEDIA_STORAGE_PROVIDER=r2.');
+    }
+    if (!config.INFLOURA_R2_ACCESS_KEY_ID?.trim() || !config.INFLOURA_R2_SECRET_ACCESS_KEY?.trim()) {
+      throw new Error(
+        'INFLOURA_R2_ACCESS_KEY_ID and INFLOURA_R2_SECRET_ACCESS_KEY must be configured when INFLOURA_MEDIA_STORAGE_PROVIDER=r2.'
+      );
+    }
+    if (!config.INFLOURA_R2_ACCOUNT_ID?.trim() && !config.INFLOURA_R2_ENDPOINT?.trim()) {
+      throw new Error(
+        'Either INFLOURA_R2_ACCOUNT_ID or INFLOURA_R2_ENDPOINT is required when INFLOURA_MEDIA_STORAGE_PROVIDER=r2.'
+      );
+    }
+  }
 
   // Fail-closed safety validation: Defense-in-depth prevention of worker media sweeps in production.
   // Note: This relies on NODE_ENV accurately reflecting production and serves as defense-in-depth,

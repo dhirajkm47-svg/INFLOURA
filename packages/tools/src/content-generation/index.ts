@@ -13,5 +13,6 @@ export * from './mock-generation-data.js';
 export * from './config.js';
 export * from './prompt-builder.js';
 export * from './ollama-provider.js';
+export * from './openai-compatible-provider.js';
 export * from './provider-factory.js';
 export * from './test-live-provider.js';

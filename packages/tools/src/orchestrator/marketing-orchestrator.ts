@@ -1,6 +1,9 @@
-import type {
-  MarketingCycle,
-  PolicyScope,
+import {
+  CampaignBriefSchema,
+  CampaignExecutionModeSchema,
+  type CampaignExecutionMode,
+  type MarketingCycle,
+  type PolicyScope,
 } from '@infloura/schemas';
 import { ORDERED_CYCLE_STAGES } from '@infloura/schemas';
 import type {
@@ -19,6 +22,7 @@ import {
   CycleNotFoundError,
   InvalidCycleStateTransitionError,
   StageNotFoundError,
+  UnsupportedExecutionModeError,
 } from './errors.js';
 import { CycleStateMachine } from './state-machine.js';
 import { StageRunner, type StageRunnerDependencies } from './stage-runner.js';
@@ -43,20 +47,52 @@ export class MarketingOrchestrator implements IMarketingOrchestrator {
     const correlationId = input.correlationId ?? `corr_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
     const idempotencyKey = input.idempotencyKey ?? `cyc_idem_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
 
-    // 1. Idempotency Check
+    // 1. Validate optional CampaignBrief and enforce execution-mode prototype boundary BEFORE lock acquisition
+    const validatedBrief =
+      input.brief !== undefined ? CampaignBriefSchema.parse(input.brief) : undefined;
+    const rawExecMode = input.campaignExecutionMode ?? input.metadata?.['executionMode'];
+    let resolvedCampaignExecMode: CampaignExecutionMode | undefined =
+      rawExecMode !== undefined ? CampaignExecutionModeSchema.parse(rawExecMode) : undefined;
+
+    if (resolvedCampaignExecMode === 'LIVE_OUTBOX') {
+      throw new UnsupportedExecutionModeError(
+        'Execution mode "LIVE_OUTBOX" is disabled in this prototype; only "DRY_RUN_EXPORT" is permitted.'
+      );
+    }
+    if (validatedBrief) {
+      if (resolvedCampaignExecMode !== undefined && resolvedCampaignExecMode !== 'DRY_RUN_EXPORT') {
+        throw new UnsupportedExecutionModeError(
+          `Unsupported CampaignBrief execution mode "${resolvedCampaignExecMode}"; only "DRY_RUN_EXPORT" is permitted.`
+        );
+      }
+      // Enforce non-publishing DRY_RUN_EXPORT server-side for CampaignBrief prototype cycles
+      resolvedCampaignExecMode = 'DRY_RUN_EXPORT';
+    }
+
+    // 2. Idempotency Check
     const existing = await this.cycleRepo.getCycleByIdempotencyKey(idempotencyKey);
     if (existing) {
       return existing;
     }
 
-    // 2. Scoped Concurrency Lock
-    const lockKey = this.computeScopeLockKey(input.scope);
+    // 3. Scoped Concurrency Lock (isolated per workspace when workspaceId is provided)
+    const workspaceIdMeta =
+      typeof input.metadata?.['workspaceId'] === 'string' && input.metadata['workspaceId'].trim()
+        ? input.metadata['workspaceId'].trim()
+        : undefined;
+    const lockKey = this.computeScopeLockKey(input.scope, workspaceIdMeta);
     const lockAcquired = await this.cycleRepo.acquireLock(lockKey, idempotencyKey, 300000); // 5 min TTL
     if (!lockAcquired) {
       throw new CycleLockedError(
         `Scope lock "${lockKey}" is currently held by another active cycle. Concurrency restricted.`
       );
     }
+
+    const mergedMetadata: Record<string, unknown> = {
+      ...(input.metadata ?? {}),
+      ...(validatedBrief ? { campaignBrief: validatedBrief } : {}),
+      ...(resolvedCampaignExecMode ? { executionMode: resolvedCampaignExecMode } : {}),
+    };
 
     // 3. Create Cycle in CREATED state
     const cycle = await this.cycleRepo.createCycle({
@@ -66,7 +102,7 @@ export class MarketingOrchestrator implements IMarketingOrchestrator {
       state: 'CREATED',
       currentStage: 'RESEARCH',
       idempotencyKey,
-      metadata: input.metadata ?? {},
+      metadata: mergedMetadata,
     });
 
     // 4. Initialize all 11 stages in PENDING state
@@ -122,6 +158,20 @@ export class MarketingOrchestrator implements IMarketingOrchestrator {
     if (cycle.state === 'COMPLETED' || cycle.state === 'CANCELLED' || cycle.state === 'FAILED') {
       throw new InvalidCycleStateTransitionError(
         `Cannot resume cycle in terminal state "${cycle.state}".`
+      );
+    }
+
+    if (cycle.metadata?.['executionMode'] === 'LIVE_OUTBOX') {
+      throw new UnsupportedExecutionModeError(
+        'Cannot resume cycle in "LIVE_OUTBOX" mode: live external execution is disabled.'
+      );
+    }
+    if (
+      cycle.metadata?.['campaignBrief'] !== undefined &&
+      cycle.metadata?.['executionMode'] !== 'DRY_RUN_EXPORT'
+    ) {
+      throw new UnsupportedExecutionModeError(
+        'Cannot resume CampaignBrief prototype cycle outside "DRY_RUN_EXPORT" mode.'
       );
     }
 
@@ -184,7 +234,10 @@ export class MarketingOrchestrator implements IMarketingOrchestrator {
       failureReason: input.reason,
     });
 
-    const lockKey = this.computeScopeLockKey(cycle.scope);
+    const lockKey = this.computeScopeLockKey(
+      cycle.scope,
+      typeof cycle.metadata?.['workspaceId'] === 'string' ? (cycle.metadata['workspaceId'] as string) : undefined
+    );
     await this.cycleRepo.releaseLock(lockKey, cycle.idempotencyKey);
 
     await this.cycleRepo.recordEvent({
@@ -250,7 +303,10 @@ export class MarketingOrchestrator implements IMarketingOrchestrator {
 
     const stages = await this.cycleRepo.getStagesByCycleId(cycle.id);
     const events = await this.cycleRepo.getEventsByCycleId(cycle.id);
-    const lockKey = this.computeScopeLockKey(cycle.scope);
+    const lockKey = this.computeScopeLockKey(
+      cycle.scope,
+      typeof cycle.metadata?.['workspaceId'] === 'string' ? (cycle.metadata['workspaceId'] as string) : undefined
+    );
     const lock = await this.cycleRepo.getLock(lockKey);
 
     const isLocked = !!lock;
@@ -391,15 +447,29 @@ export class MarketingOrchestrator implements IMarketingOrchestrator {
             }
           );
 
-          if (result.cycleStateChange === 'COMPLETED') {
+          if (
+            result.cycleStateChange === 'COMPLETED' ||
+            result.cycleStateChange === 'CANCELLED' ||
+            result.cycleStateChange === 'PARTIALLY_COMPLETED'
+          ) {
             await this.cycleRepo.recordEvent({
               cycleId: currentCycle.id,
-              eventType: 'CYCLE_COMPLETED',
+              eventType:
+                result.cycleStateChange === 'COMPLETED'
+                  ? 'CYCLE_COMPLETED'
+                  : result.cycleStateChange === 'CANCELLED'
+                    ? 'CYCLE_CANCELLED'
+                    : 'CYCLE_PARTIALLY_COMPLETED',
               correlationId: currentCycle.correlationId,
               actorType: 'SYSTEM',
               actorId: 'marketing_orchestrator',
             });
-            const lockKey = this.computeScopeLockKey(currentCycle.scope);
+            const lockKey = this.computeScopeLockKey(
+              currentCycle.scope,
+              typeof currentCycle.metadata?.['workspaceId'] === 'string'
+                ? (currentCycle.metadata['workspaceId'] as string)
+                : undefined
+            );
             await this.cycleRepo.releaseLock(lockKey, currentCycle.idempotencyKey);
           } else if (
             result.cycleStateChange === 'WAITING_FOR_APPROVAL' ||
@@ -414,7 +484,12 @@ export class MarketingOrchestrator implements IMarketingOrchestrator {
               actorId: 'marketing_orchestrator',
             });
             if (result.cycleStateChange === 'WAITING_FOR_DEPENDENCY') {
-              const lockKey = this.computeScopeLockKey(currentCycle.scope);
+              const lockKey = this.computeScopeLockKey(
+                currentCycle.scope,
+                typeof currentCycle.metadata?.['workspaceId'] === 'string'
+                  ? (currentCycle.metadata['workspaceId'] as string)
+                  : undefined
+              );
               await this.cycleRepo.releaseLock(lockKey, currentCycle.idempotencyKey);
             }
           }
@@ -443,7 +518,12 @@ export class MarketingOrchestrator implements IMarketingOrchestrator {
             ...updates,
             completedAt: new Date().toISOString(),
           });
-          const lockKey = this.computeScopeLockKey(currentCycle.scope);
+          const lockKey = this.computeScopeLockKey(
+            currentCycle.scope,
+            typeof currentCycle.metadata?.['workspaceId'] === 'string'
+              ? (currentCycle.metadata['workspaceId'] as string)
+              : undefined
+          );
           await this.cycleRepo.releaseLock(lockKey, currentCycle.idempotencyKey);
           break;
         }
@@ -471,7 +551,12 @@ export class MarketingOrchestrator implements IMarketingOrchestrator {
           failureReason: `Stage "${stage.stageType}" failed: ${err?.message}`,
         });
 
-        const lockKey = this.computeScopeLockKey(currentCycle.scope);
+        const lockKey = this.computeScopeLockKey(
+          currentCycle.scope,
+          typeof currentCycle.metadata?.['workspaceId'] === 'string'
+            ? (currentCycle.metadata['workspaceId'] as string)
+            : undefined
+        );
         await this.cycleRepo.releaseLock(lockKey, currentCycle.idempotencyKey);
         break;
       }
@@ -480,9 +565,11 @@ export class MarketingOrchestrator implements IMarketingOrchestrator {
     return currentCycle;
   }
 
-  private computeScopeLockKey(scope: PolicyScope): string {
+  private computeScopeLockKey(scope: PolicyScope, workspaceId?: string): string {
     const audience = scope.targetAudience || 'GLOBAL';
     const channel = scope.channel || 'ALL';
-    return `lock_scope_${audience}_${channel}`;
+    return workspaceId
+      ? `lock_scope_${workspaceId}_${audience}_${channel}`
+      : `lock_scope_${audience}_${channel}`;
   }
 }

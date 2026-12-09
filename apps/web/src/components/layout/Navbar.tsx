@@ -11,11 +11,12 @@ import {
   KeyRound,
   ShieldCheck,
   LogOut,
+  Film,
 } from 'lucide-react';
 import { Button } from '../common/Button.js';
 import { Badge } from '../common/Badge.js';
 
-export type NavTab = 'runs' | 'approvals' | 'intelligence' | 'optimization' | 'system';
+export type NavTab = 'runs' | 'video-studio' | 'approvals' | 'intelligence' | 'optimization' | 'system';
 
 interface NavbarProps {
   activeTab: NavTab;
@@ -47,6 +48,11 @@ export const Navbar: React.FC<NavbarProps> = ({
       id: 'runs',
       label: 'Agent Runs',
       icon: <Activity className="w-4 h-4" />,
+    },
+    {
+      id: 'video-studio',
+      label: 'Video Studio',
+      icon: <Film className="w-4 h-4" />,
     },
     {
       id: 'approvals',

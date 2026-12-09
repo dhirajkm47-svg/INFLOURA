@@ -8,19 +8,26 @@ export function resolveCtaStrategy(
   opportunity: MarketingOpportunity,
   funnelStage: FunnelStage,
   channel: DistributionChannel,
-  isSensitive: boolean
+  isSensitive: boolean,
+  brandContext?: { brandName: string; marketingObjective?: string | undefined }
 ): CtaStrategy {
+  const brandName = brandContext?.brandName?.trim() || 'InstaFlow';
+  const isLegacyInstaFlow = brandName === 'InstaFlow';
+  const objectiveIntent = brandContext?.marketingObjective
+    ? `Advance campaign objective: ${brandContext.marketingObjective}.`
+    : undefined;
+
   if (isSensitive) {
     return {
       ctaType: 'VISIT_WEBSITE',
       strategicIntent: 'Sensitive context: do not deploy promotional keyword automations.',
-      destinationUrlTarget: 'https://instaflow.io',
+      destinationUrlTarget: isLegacyInstaFlow ? 'https://instaflow.io' : undefined,
     };
   }
 
   let ctaType: StrategicCtaType = 'COMMENT_KEYWORD';
   let strategicIntent = 'Drive comment keyword interaction to trigger automated DM delivery.';
-  let suggestedKeywordTrigger: string | undefined = 'LEADS';
+  let suggestedKeywordTrigger: string | undefined = isLegacyInstaFlow ? 'LEADS' : undefined;
   let destinationUrlTarget: string | undefined;
 
   switch (funnelStage) {
@@ -37,33 +44,41 @@ export function resolveCtaStrategy(
       break;
 
     case 'CONSIDERATION':
-      if (channel === 'INSTAGRAM') {
+      if (channel === 'INSTAGRAM' && isLegacyInstaFlow) {
         ctaType = 'COMMENT_KEYWORD';
         strategicIntent = 'Offer free tactical blueprint in exchange for keyword comment trigger.';
         suggestedKeywordTrigger = 'FLOW';
       } else {
         ctaType = 'VISIT_WEBSITE';
-        strategicIntent = 'Direct traffic to full workflow teardown guide on website.';
-        destinationUrlTarget = 'https://instaflow.io/guides/creator-funnels';
+        strategicIntent = objectiveIntent || `Direct audience to explore ${brandName} resources and detailed guidance.`;
+        destinationUrlTarget = isLegacyInstaFlow ? 'https://instaflow.io/guides/creator-funnels' : undefined;
       }
       break;
 
     case 'CONVERSION':
       if (opportunity.primaryOutcome === 'SIGNUPS') {
         ctaType = 'SIGNUP_FREE_TRIAL';
-        strategicIntent = 'Direct high-intent prospects to start 14-day free trial.';
-        destinationUrlTarget = 'https://app.instaflow.io/signup';
-      } else {
+        strategicIntent = isLegacyInstaFlow
+          ? 'Direct high-intent prospects to start 14-day free trial.'
+          : objectiveIntent || `Invite high-intent prospects to engage with ${brandName}.`;
+        destinationUrlTarget = isLegacyInstaFlow ? 'https://app.instaflow.io/signup' : undefined;
+      } else if (isLegacyInstaFlow) {
         ctaType = 'DM_KEYWORD';
         strategicIntent = 'Invite prospect to DM a specific keyword to see the automated qualification flow in action.';
         suggestedKeywordTrigger = 'START';
+      } else {
+        ctaType = 'VISIT_WEBSITE';
+        strategicIntent = objectiveIntent || `Invite prospects to learn more about ${brandName}.`;
+        suggestedKeywordTrigger = undefined;
       }
       break;
 
     case 'ACTIVATION':
-      ctaType = 'DM_KEYWORD';
-      strategicIntent = 'Direct user to test live keyword connection immediately in Instagram DMs.';
-      suggestedKeywordTrigger = 'CONNECT';
+      ctaType = isLegacyInstaFlow ? 'DM_KEYWORD' : 'VISIT_WEBSITE';
+      strategicIntent = isLegacyInstaFlow
+        ? 'Direct user to test live keyword connection immediately in Instagram DMs.'
+        : objectiveIntent || `Encourage first-step onboarding with ${brandName}.`;
+      suggestedKeywordTrigger = isLegacyInstaFlow ? 'CONNECT' : undefined;
       break;
 
     case 'RETENTION':
@@ -73,9 +88,9 @@ export function resolveCtaStrategy(
       break;
 
     default:
-      ctaType = 'COMMENT_KEYWORD';
-      strategicIntent = 'Drive comment triggers.';
-      suggestedKeywordTrigger = 'LEADS';
+      ctaType = isLegacyInstaFlow ? 'COMMENT_KEYWORD' : 'SAVE_FOR_LATER';
+      strategicIntent = objectiveIntent || 'Encourage audience engagement.';
+      suggestedKeywordTrigger = isLegacyInstaFlow ? 'LEADS' : undefined;
       break;
   }
 

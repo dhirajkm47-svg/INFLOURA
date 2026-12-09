@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { eq, desc, asc, and, sql } from 'drizzle-orm';
+import { eq, desc, asc, and, sql, inArray, isNull } from 'drizzle-orm';
 import type {
   ApprovalRequest,
   CreateApprovalRequestInput,
@@ -56,9 +56,81 @@ export class SqliteApprovalRepository implements IApprovalRepository {
     const [row] = await this.db
       .select()
       .from(schema.approvalRequests)
-      .where(eq(schema.approvalRequests.draftId, draftId));
+      .where(eq(schema.approvalRequests.draftId, draftId))
+      .orderBy(desc(schema.approvalRequests.createdAt));
 
     return row ? this.mapToDomain(row) : null;
+  }
+
+  async getByIds(ids: string[]): Promise<ApprovalRequest[]> {
+    if (ids.length === 0) return [];
+    const rows = await this.db
+      .select()
+      .from(schema.approvalRequests)
+      .where(inArray(schema.approvalRequests.id, ids))
+      .orderBy(desc(schema.approvalRequests.createdAt));
+
+    return rows.map((r) => this.mapToDomain(r));
+  }
+
+  async getByDraftIds(draftIds: string[]): Promise<ApprovalRequest[]> {
+    if (draftIds.length === 0) return [];
+    const rows = await this.db
+      .select()
+      .from(schema.approvalRequests)
+      .where(inArray(schema.approvalRequests.draftId, draftIds))
+      .orderBy(desc(schema.approvalRequests.createdAt));
+
+    return rows.map((r) => this.mapToDomain(r));
+  }
+
+  async getAuditHistoryByApprovalIds(approvalIds: string[]): Promise<ApprovalAuditEntry[]> {
+    if (approvalIds.length === 0) return [];
+    const rows = await this.db
+      .select()
+      .from(schema.approvalAuditEntries)
+      .where(inArray(schema.approvalAuditEntries.approvalId, approvalIds))
+      .orderBy(asc(schema.approvalAuditEntries.createdAt));
+
+    return rows.map((r) => ({
+      id: r.id,
+      approvalId: r.approvalId,
+      previousStatus: r.previousStatus,
+      newStatus: r.newStatus,
+      actor: r.actor as ApprovalActorType,
+      metadata: r.metadata || undefined,
+      createdAt: r.createdAt,
+    }));
+  }
+
+  async refreshPendingPayloadAndHash(
+    id: string,
+    expectedStatus: ApprovalStatus,
+    expectedHash: string,
+    payload: Record<string, unknown>,
+    newHash: string
+  ): Promise<ApprovalRequest | null> {
+    const now = new Date().toISOString();
+    const result = await this.db
+      .update(schema.approvalRequests)
+      .set({
+        payload,
+        payloadHash: newHash,
+        updatedAt: now,
+      })
+      .where(
+        and(
+          eq(schema.approvalRequests.id, id),
+          eq(schema.approvalRequests.status, expectedStatus),
+          eq(schema.approvalRequests.payloadHash, expectedHash)
+        )
+      );
+
+    if ((result.changes ?? 0) === 0) {
+      return null;
+    }
+
+    return this.getById(id);
   }
 
   async list(options?: ApprovalFilterOptions): Promise<ApprovalRequest[]> {
@@ -70,8 +142,34 @@ export class SqliteApprovalRepository implements IApprovalRepository {
     if (options?.draftId) {
       conditions.push(eq(schema.approvalRequests.draftId, options.draftId));
     }
+    if (options?.workspaceId !== undefined) {
+      if (options.workspaceId === null) {
+        conditions.push(isNull(schema.contentDrafts.workspaceId));
+      } else {
+        conditions.push(eq(schema.contentDrafts.workspaceId, options.workspaceId));
+      }
+    }
 
     const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
+
+    if (options?.workspaceId !== undefined) {
+      let joinQuery = this.db
+        .select({ approval: schema.approvalRequests })
+        .from(schema.approvalRequests)
+        .leftJoin(schema.contentDrafts, eq(schema.approvalRequests.draftId, schema.contentDrafts.id))
+        .where(whereClause)
+        .orderBy(desc(schema.approvalRequests.createdAt));
+
+      if (options?.limit) {
+        joinQuery = joinQuery.limit(options.limit) as any;
+      }
+      if (options?.offset) {
+        joinQuery = joinQuery.offset(options.offset) as any;
+      }
+
+      const joinRows = await joinQuery;
+      return joinRows.map((r) => this.mapToDomain(r.approval));
+    }
 
     let query = this.db
       .select()

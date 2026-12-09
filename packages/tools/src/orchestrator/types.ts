@@ -58,6 +58,7 @@ export interface CycleFilterOptions {
   state?: CycleState | undefined;
   currentStage?: CycleStageType | undefined;
   correlationId?: string | undefined;
+  workspaceId?: string | null | undefined;
   limit?: number | undefined;
   offset?: number | undefined;
 }
