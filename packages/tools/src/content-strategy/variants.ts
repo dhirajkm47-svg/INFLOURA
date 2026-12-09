@@ -20,8 +20,12 @@ export function generateStrategyVariants(
   primaryChannel: DistributionChannel,
   primaryHook: HookStrategy,
   primaryCta: CtaStrategy,
-  proofAvailability: 'VERIFIED_EVIDENCE' | 'THEORETICAL_FIT' | 'UNKNOWN'
+  proofAvailability: 'VERIFIED_EVIDENCE' | 'THEORETICAL_FIT' | 'UNKNOWN',
+  brandContext?: { brandName: string; targetAudience?: string | undefined }
 ): StrategyVariant[] {
+  const brandName = brandContext?.brandName?.trim() || 'InstaFlow';
+  const isLegacyInstaFlow = brandName === 'InstaFlow';
+  const audienceLabel = brandContext?.targetAudience?.trim() || 'target audience';
   const variants: StrategyVariant[] = [];
 
   // Variant A: Primary Angle
@@ -46,9 +50,15 @@ export function generateStrategyVariants(
 
     const altHook: HookStrategy = {
       hookType: 'CONTRARIAN',
-      psychologicalAngle: 'Challenging outdated manual DM response habits.',
-      painPointTargeted: 'Friction of sending manual links to hundreds of comments.',
-      recommendedAngle: 'Why relying on bio links is quietly reducing creator conversion rates.',
+      psychologicalAngle: isLegacyInstaFlow
+        ? 'Challenging outdated manual DM response habits.'
+        : `Challenging common misconceptions among ${audienceLabel}.`,
+      painPointTargeted: isLegacyInstaFlow
+        ? 'Friction of sending manual links to hundreds of comments.'
+        : `Friction of outdated approaches that ${brandName} improves.`,
+      recommendedAngle: isLegacyInstaFlow
+        ? 'Why relying on bio links is quietly reducing creator conversion rates.'
+        : `Why conventional habits hold back ${audienceLabel}—and how ${brandName} helps.`,
       antiPatternsToAvoid: primaryHook.antiPatternsToAvoid,
     };
 
@@ -61,7 +71,9 @@ export function generateStrategyVariants(
       channel: primaryChannel,
       hookStrategy: altHook,
       ctaStrategy: primaryCta,
-      strategicRationale: 'Alternative angle challenging conventional wisdom to capture high-intent problem-aware creators.',
+      strategicRationale: isLegacyInstaFlow
+        ? 'Alternative angle challenging conventional wisdom to capture high-intent problem-aware creators.'
+        : `Alternative angle contrasting status-quo assumptions for ${audienceLabel}.`,
     });
   }
 
@@ -82,16 +94,16 @@ export function generateStrategyVariants(
       hookStrategy: {
         hookType: isProofAvailable ? 'DATA' : 'HOW_TO',
         psychologicalAngle: 'Evidence-backed credibility and tactical implementation.',
-        painPointTargeted: 'Need for verified conversion mechanics before adopting new tools.',
+        painPointTargeted: 'Need for verified conversion mechanics before adopting new solutions.',
         recommendedAngle: isProofAvailable
-          ? 'Break down the exact conversion numbers and workflow steps.'
-          : 'Break down the structural workflow framework without fabricating empirical statistics.',
+          ? 'Break down the exact observed evidence and structured takeaways.'
+          : 'Break down the structural framework without fabricating empirical statistics.',
         antiPatternsToAvoid: ['Never invent fake percentage gains or unverified conversion statistics.'],
       },
       ctaStrategy: {
         ctaType: 'VISIT_WEBSITE',
-        strategicIntent: 'Direct to in-depth case study and implementation blueprint on website.',
-        destinationUrlTarget: 'https://instaflow.io/blueprints',
+        strategicIntent: `Direct to in-depth teardown and guide for ${brandName}.`,
+        destinationUrlTarget: isLegacyInstaFlow ? 'https://instaflow.io/blueprints' : undefined,
       },
       strategicRationale: proofRationale,
     });

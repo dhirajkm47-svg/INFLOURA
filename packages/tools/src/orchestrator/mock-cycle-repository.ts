@@ -86,6 +86,13 @@ export class InMemoryCycleRepository implements ICycleRepository {
     if (filter?.correlationId) {
       result = result.filter((c) => c.correlationId === filter.correlationId);
     }
+    if (filter?.workspaceId !== undefined) {
+      result = result.filter((c) => {
+        const rawWs = c.metadata?.['workspaceId'];
+        const cWs = typeof rawWs === 'string' && rawWs.trim().length > 0 ? rawWs.trim() : null;
+        return cWs === filter.workspaceId;
+      });
+    }
 
     result.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
 

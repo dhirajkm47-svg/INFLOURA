@@ -39,7 +39,7 @@ export function escapeFilterPath(filePath: string): string {
  * - Input 1: Spoken audio track (TTS WAV/MP3).
  * - Filtergraph: Burns in ASS kinetic subtitles on the background stream.
  * - Encoding: H.264 video (libx264, yuv420p, fast preset, CRF 23) + AAC audio (128k).
- * - Synchronization: '-shortest' ensures the video cleanly ends when the shortest input (audio) completes.
+ * - Synchronization: '-shortest' plus explicit output duration cap '-t' prevent FFmpeg 5.x lookahead buffering from extending the video stream beyond durationSeconds.
  * - Safety: Returns string array for child_process.spawn with shell: false.
  */
 export function buildReelFiltergraphArguments(options: FiltergraphOptions): string[] {
@@ -82,8 +82,9 @@ export function buildReelFiltergraphArguments(options: FiltergraphOptions): stri
   const cleanColor = rawColor.replace(/^#/, '');
   const colorSpec = /^([0-9a-fA-F]{6})$/.test(cleanColor) ? `0x${cleanColor}` : '0x111827';
 
-  // 3. Background duration is set to (durationSeconds + 1)s so -shortest ensures the audio stream is authoritative
+  // 3. Background keeps +1s headroom while explicit output '-t' + '-shortest' bound muxed duration accurately
   const bgDuration = (options.durationSeconds + 1).toFixed(2);
+  const targetDuration = options.durationSeconds.toFixed(3);
 
   // 4. Subtitle argument formatting (libavfilter escaping for special characters, spaces, and delimiters)
   const subArg = escapeFilterPath(options.subtitleFilePath);
@@ -115,6 +116,8 @@ export function buildReelFiltergraphArguments(options: FiltergraphOptions): stri
     '-b:a',
     '128k',
     '-shortest',
+    '-t',
+    targetDuration,
     options.outputFilePath,
   ];
 }

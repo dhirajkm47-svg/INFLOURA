@@ -16,6 +16,11 @@ import {
   GeneratedContentSchema,
   ContentGenerationInputSchema,
   ContentGenerationResultSchema,
+  MultiFormatDraftItemSchema,
+  SkippedCombinationSchema,
+  MultiFormatGenerationInputSchema,
+  MultiFormatGenerationResultSchema,
+  ProtectedContentFieldSchema,
 } from './schemas.js';
 
 export type ContentType = z.infer<typeof ContentTypeSchema>;
@@ -32,8 +37,13 @@ export type VerifiedProductFact = z.infer<typeof VerifiedProductFactSchema>;
 export type BrandVoiceConfig = z.infer<typeof BrandVoiceConfigSchema>;
 export type FormatConstraintConfig = z.infer<typeof FormatConstraintConfigSchema>;
 export type GeneratedContent = z.infer<typeof GeneratedContentSchema>;
+export type ProtectedContentField = z.infer<typeof ProtectedContentFieldSchema>;
 export type ContentGenerationInput = z.input<typeof ContentGenerationInputSchema>;
 export type ContentGenerationResult = z.infer<typeof ContentGenerationResultSchema>;
+export type MultiFormatDraftItem = z.infer<typeof MultiFormatDraftItemSchema>;
+export type SkippedCombination = z.infer<typeof SkippedCombinationSchema>;
+export type MultiFormatGenerationInput = z.input<typeof MultiFormatGenerationInputSchema>;
+export type MultiFormatGenerationResult = z.infer<typeof MultiFormatGenerationResultSchema>;
 
 export interface IContentGenerationEngine {
   generate(input: ContentGenerationInput): Promise<ContentGenerationResult>;

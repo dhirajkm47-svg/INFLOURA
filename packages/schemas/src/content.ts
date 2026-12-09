@@ -42,15 +42,21 @@ export const ContentHookSchema = z.object({
 
 export const ContentDraftSchema = z.object({
   id: IdSchema,
+  workspaceId: IdSchema.nullable().optional(),
+  cycleId: IdSchema.optional().nullable(),
+  strategyId: IdSchema.optional().nullable(),
   opportunityId: IdSchema.optional().nullable(),
   platform: ContentPlatformSchema,
   format: ContentFormatSchema,
   status: ContentStatusSchema,
+  title: z.string().optional().nullable(),
   hook: ContentHookSchema,
   body: z.string().min(1, 'Draft body cannot be empty'),
+  caption: z.string().optional().nullable(),
   callToAction: z.string().optional(),
   hashtags: z.array(z.string()).default([]),
   visualSuggestions: z.array(z.string()).default([]),
+  structuredContent: z.record(z.unknown()).optional().nullable(),
   mediaAsset: RenderedMediaAssetSchema.optional(),
   payloadHash: z.string().min(1, 'Payload hash cannot be empty'),
   createdAt: IsoDateTimeSchema,
@@ -59,6 +65,7 @@ export const ContentDraftSchema = z.object({
 
 export const CreateContentDraftInputSchema = ContentDraftSchema.omit({
   id: true,
+  workspaceId: true,
   createdAt: true,
   updatedAt: true,
 });

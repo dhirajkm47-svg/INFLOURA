@@ -5,6 +5,11 @@ import type { FastifyInstance } from 'fastify';
 import {
   createDatabaseClient,
   initializeSchema,
+  checkpointDatabaseSafely,
+  DatabaseBackupService,
+  SqliteOAuthCredentialRepository,
+  SqliteOAuthRevocationJobRepository,
+  SqliteVideoEditingJobRepository,
   type DatabaseInstance,
 } from '@infloura/database';
 import {
@@ -19,11 +24,19 @@ import {
   DraftMediaMutex,
   WorkerDrainTimeoutError,
   DatabaseProcessLeaseManager,
+  VaultCipher,
+  OAuthRevocationWorker,
+  OAuthLifecycleService,
+  VideoEditingWorker,
+  AiScenePlanningWorker,
+  ScheduledBackupService,
+  R2MediaObjectStore,
   type ApplicationContext,
 } from '@infloura/tools';
 import { SecretSanitizer } from '@infloura/shared';
 import { loadConfig, type EnvConfig, loadWorkerConfig, type WorkerConfig } from './config/index.js';
 import { buildServer } from './server.js';
+import { createMediaRuntimeServices, type MediaRuntimeServices } from './media-runtime.js';
 import { defaultProcessLimiter } from './routes/v1/content-drafts.js';
 
 export type UnifiedRuntimeStatus =
@@ -53,6 +66,13 @@ export interface UnifiedRuntimeInstance {
   processLeaseManager: DatabaseProcessLeaseManager;
   draftMediaMutex: DraftMediaMutex;
   managedMediaDir: string;
+  mediaRuntime: MediaRuntimeServices;
+  videoEditingWorker: VideoEditingWorker;
+  aiScenePlanningWorker: AiScenePlanningWorker;
+  backupService: DatabaseBackupService;
+  backupScheduler: ScheduledBackupService;
+  revocationWorker?: OAuthRevocationWorker | undefined;
+  lifecycleService?: OAuthLifecycleService | undefined;
   readonly status: UnifiedRuntimeStatus;
   readonly isStarted: boolean;
   start: () => Promise<string>;
@@ -70,6 +90,9 @@ export async function createUnifiedLauncher(options?: UnifiedLauncherOptions): P
     NODE_ENV: apiConfig.NODE_ENV,
     INFLOURA_DB_PATH: apiConfig.INFLOURA_DB_PATH,
     LOG_LEVEL: apiConfig.LOG_LEVEL,
+    ...(apiConfig.INFLOURA_MANAGED_MEDIA_DIR
+      ? { INFLOURA_MANAGED_MEDIA_DIR: apiConfig.INFLOURA_MANAGED_MEDIA_DIR }
+      : {}),
     ...(options?.managedMediaDir ? { INFLOURA_MANAGED_MEDIA_DIR: options.managedMediaDir } : {}),
     ...(options?.workerConfig as Partial<WorkerConfig> | undefined),
   };
@@ -78,6 +101,7 @@ export async function createUnifiedLauncher(options?: UnifiedLauncherOptions): P
   // 1b. Resolve and prepare canonical managed media directory
   const rawMediaDir =
     options?.managedMediaDir ||
+    apiConfig.INFLOURA_MANAGED_MEDIA_DIR ||
     workerConfig.INFLOURA_MANAGED_MEDIA_DIR ||
     process.env.INFLOURA_MANAGED_MEDIA_DIR ||
     './.infloura/assets/reels';
@@ -106,8 +130,13 @@ export async function createUnifiedLauncher(options?: UnifiedLauncherOptions): P
   // Ensure schema tables exist
   initializeSchema(dbInstance);
 
-  // 3. Create Shared Composition Root with SQLite Repositories
+  // 3. Create Shared Composition Root with SQLite Repositories & Unified Media Runtime
   const context = createApplicationContext({ dbInstance });
+  const mediaRuntime = await createMediaRuntimeServices({
+    config: apiConfig,
+    dbInstance,
+    managedMediaDir: canonicalManagedMediaDir,
+  });
 
   // 4. Configure Execution Adapters
   const adapterRegistry = new AdapterRegistry();
@@ -160,12 +189,57 @@ export async function createUnifiedLauncher(options?: UnifiedLauncherOptions): P
     }
   );
 
-  // 5. Build Fastify Server with Shared Context
+  // 4b. Initialize Video Editing, AI Scene Planning, and Opt-In Backup Scheduler (all disabled by default)
+  const videoEditingJobRepo = new SqliteVideoEditingJobRepository(dbInstance);
+  const videoEditingWorker = new VideoEditingWorker({
+    jobRepo: videoEditingJobRepo,
+    processor: mediaRuntime.renderProcessor,
+    enabled: workerConfig.VIDEO_EDITING_WORKER_ENABLED === true,
+    concurrencyLimit: 1,
+    shutdownTimeoutMs: workerConfig.VIDEO_WORKER_SHUTDOWN_TIMEOUT_MS,
+  });
+
+  const aiScenePlanningWorker = new AiScenePlanningWorker({
+    jobRepo: mediaRuntime.aiPlanningJobRepo,
+    engine: mediaRuntime.aiScenePlanningEngine,
+    workflowRepo: mediaRuntime.intelligentWorkflowRepo,
+    orchestrator: mediaRuntime.intelligentOrchestrator,
+    enabled: workerConfig.AI_SCENE_PLANNING_WORKER_ENABLED === true,
+    concurrencyLimit: 1,
+    shutdownTimeoutMs: workerConfig.WORKER_SHUTDOWN_TIMEOUT_MS,
+  });
+
+  const backupService = new DatabaseBackupService({
+    sqlite: dbInstance.sqlite,
+    backupDir: path.resolve(apiConfig.INFLOURA_DB_BACKUP_DIR ?? './.infloura/backups'),
+    retentionCount: workerConfig.INFLOURA_BACKUP_RETENTION_COUNT,
+    minExpectedSchemaVersion: 69,
+  });
+
+  const backupScheduler = new ScheduledBackupService({
+    backupService,
+    enabled: workerConfig.BACKUP_SCHEDULER_ENABLED === true,
+    intervalMs: workerConfig.INFLOURA_BACKUP_INTERVAL_MS,
+    retentionCount: workerConfig.INFLOURA_BACKUP_RETENTION_COUNT,
+    backupNamespace: apiConfig.INFLOURA_BACKUP_NAMESPACE ?? 'default',
+    processLeaseManager,
+    r2Store: mediaRuntime.store instanceof R2MediaObjectStore ? mediaRuntime.store : undefined,
+    uploadToR2:
+      apiConfig.INFLOURA_BACKUP_R2_UPLOAD_ENABLED === true && mediaRuntime.store instanceof R2MediaObjectStore,
+  });
+
+  // 5. Build Fastify Server with Shared Context & Live Readiness Subsystems
   const server = await buildServer({
     config: apiConfig,
     dbInstance,
     context,
     autoInitSchema: false,
+    mediaRuntime,
+    videoEditingWorker,
+    aiScenePlanningWorker,
+    processLeaseManager,
+    backupScheduler,
+    probeR2Network: apiConfig.INFLOURA_R2_READINESS_PROBE,
     managedMediaDir: canonicalManagedMediaDir,
     contentDraftOptions: {
       ...options?.contentDraftOptions,
@@ -174,7 +248,10 @@ export async function createUnifiedLauncher(options?: UnifiedLauncherOptions): P
     },
   });
 
-  // 6. Initialize Background Media Maintenance Service
+  // 6. Initialize Background Media Maintenance Service (disabled by default; gated by WORKER_MEDIA_MAINTENANCE_ENABLED)
+  let lastMediaMaintenanceAt: string | null = null;
+  let lastMediaMaintenanceError: string | null = null;
+
   const mediaMaintenance = new MediaMaintenanceService({
     draftsRepo: context.repositories.drafts,
     assetStoreDir: canonicalManagedMediaDir,
@@ -184,10 +261,41 @@ export async function createUnifiedLauncher(options?: UnifiedLauncherOptions): P
     safetyAgeMs: 300_000,
     logger: {
       info: (obj: unknown, msg: string) => server.log.info(obj, msg),
-      warn: (obj: unknown, msg: string) => server.log.warn(obj, msg),
-      error: (obj: unknown, msg: string) => server.log.error(obj, msg),
+      warn: (obj: unknown, msg: string) => {
+        lastMediaMaintenanceError = typeof msg === 'string' ? msg : 'Media maintenance warning';
+        server.log.warn(obj, msg);
+      },
+      error: (obj: unknown, msg: string) => {
+        lastMediaMaintenanceError = typeof msg === 'string' ? msg : 'Media maintenance error';
+        server.log.error(obj, msg);
+      },
     },
   });
+
+  // 7. Initialize OAuth Lifecycle and Revocation Subsystems
+  let vaultCipher: VaultCipher | undefined;
+  try {
+    vaultCipher = VaultCipher.fromEnvironment();
+  } catch {
+    // Gracefully omitted if master keys are unconfigured
+  }
+
+  let revocationWorker: OAuthRevocationWorker | undefined;
+  let lifecycleService: OAuthLifecycleService | undefined;
+
+  if (vaultCipher) {
+    const credRepo = new SqliteOAuthCredentialRepository(dbInstance);
+    const revJobRepo = new SqliteOAuthRevocationJobRepository(dbInstance);
+    revocationWorker = new OAuthRevocationWorker({
+      revocationJobRepo: revJobRepo,
+      credentialRepo: credRepo,
+      vaultCipher,
+    });
+    lifecycleService = new OAuthLifecycleService({
+      credentialRepo: credRepo,
+      vaultCipher,
+    });
+  }
 
   let outboxTimer: NodeJS.Timeout | null = null;
   let observerTimer: NodeJS.Timeout | null = null;
@@ -235,11 +343,14 @@ export async function createUnifiedLauncher(options?: UnifiedLauncherOptions): P
         getLastActivityAt: () => observerWorker.getLastPollAt(),
       });
 
-      // Register media maintenance health check
+      // Register media maintenance health check (reports null lastActivityAt when disabled)
       context.heartbeatService.registerComponent('mediaMaintenance', {
         name: 'mediaMaintenance',
-        isHealthy: () => true,
-        getLastActivityAt: () => new Date().toISOString(),
+        isHealthy: () => lastMediaMaintenanceError === null,
+        getLastActivityAt: () =>
+          workerConfig.WORKER_MEDIA_MAINTENANCE_ENABLED
+            ? lastMediaMaintenanceAt ?? new Date().toISOString()
+            : null,
       });
 
       // Acquire single-process execution lease in SQLite
@@ -249,7 +360,22 @@ export async function createUnifiedLauncher(options?: UnifiedLauncherOptions): P
       context.heartbeatService.start();
       context.scheduler.start();
       context.cycleWorker.start();
-      mediaMaintenance.start();
+      if (workerConfig.WORKER_MEDIA_MAINTENANCE_ENABLED === true) {
+        mediaMaintenance.start();
+        lastMediaMaintenanceAt = new Date().toISOString();
+      }
+      if (revocationWorker) {
+        revocationWorker.start();
+      }
+      if (videoEditingWorker.enabled) {
+        videoEditingWorker.start();
+      }
+      if (aiScenePlanningWorker.enabled) {
+        aiScenePlanningWorker.start();
+      }
+      if (backupScheduler.enabled) {
+        backupScheduler.start();
+      }
       outboxWorker.markStarted();
       observerWorker.markStarted();
 
@@ -305,6 +431,21 @@ export async function createUnifiedLauncher(options?: UnifiedLauncherOptions): P
         logCleanupError('mediaMaintenance.stop', err);
       }
       try {
+        await videoEditingWorker.stop();
+      } catch (err) {
+        logCleanupError('videoEditingWorker.stop', err);
+      }
+      try {
+        await aiScenePlanningWorker.stop();
+      } catch (err) {
+        logCleanupError('aiScenePlanningWorker.stop', err);
+      }
+      try {
+        await backupScheduler.stop();
+      } catch (err) {
+        logCleanupError('backupScheduler.stop', err);
+      }
+      try {
         context.scheduler.stop();
       } catch (err) {
         logCleanupError('scheduler.stop', err);
@@ -349,9 +490,11 @@ export async function createUnifiedLauncher(options?: UnifiedLauncherOptions): P
       server.log.info({ signal }, 'Initiating coordinated shutdown of unified production runtime...');
 
       // Coordinated Bounded Shutdown Sequence:
-      // Step 1: Stop worker polling timers
+      // Step 1: Stop accepting new work immediately across all polling/scheduling loops
       outboxWorker.markStopped();
       observerWorker.markStopped();
+      videoEditingWorker.markStopped();
+      aiScenePlanningWorker.markStopped();
       if (outboxTimer) {
         clearInterval(outboxTimer);
         outboxTimer = null;
@@ -360,16 +503,20 @@ export async function createUnifiedLauncher(options?: UnifiedLauncherOptions): P
         clearInterval(observerTimer);
         observerTimer = null;
       }
+      try {
+        context.scheduler.stop();
+      } catch (err) {
+        logCleanupError('scheduler.stop', err);
+      }
 
-      // Step 2: Bounded execution drain (Fail-Closed contract)
-      let drainClean = false;
+      // Step 2: Bounded execution drain (Fail-Closed contract across outbox, video, AI planning, and backups)
+      let drainClean = true;
       let drainFailure: Error | null = null;
 
       try {
         const drainResult = await outboxWorker.drain(workerConfig.WORKER_SHUTDOWN_TIMEOUT_MS);
-        if (drainResult.drained) {
-          drainClean = true;
-        } else {
+        if (!drainResult.drained) {
+          drainClean = false;
           drainFailure = new WorkerDrainTimeoutError(
             `OutboxWorker drain timed out after ${workerConfig.WORKER_SHUTDOWN_TIMEOUT_MS}ms with ${drainResult.timedOutCount} active jobs in flight.`,
             workerConfig.WORKER_SHUTDOWN_TIMEOUT_MS,
@@ -381,7 +528,7 @@ export async function createUnifiedLauncher(options?: UnifiedLauncherOptions): P
               timedOutCount: drainResult.timedOutCount,
               activeJobIds: drainResult.activeJobIds,
             },
-            'OutboxWorker drain timed out with active jobs still in flight. Skipping SQLite connection closure and lease release to prevent in-flight write corruption.'
+            'OutboxWorker drain timed out with active jobs still in flight. Retaining process lease and keeping SQLite open.'
           );
         }
       } catch (err: unknown) {
@@ -390,57 +537,104 @@ export async function createUnifiedLauncher(options?: UnifiedLauncherOptions): P
         logCleanupError('outboxWorker.drain', drainFailure);
       }
 
-      // Step 3: Conditional Lease Release:
-      // ONLY release lease if drain is verified clean AND no error occurred!
-      if (drainClean && !drainFailure) {
-        try {
-          await processLeaseManager.release();
-        } catch (err) {
-          logCleanupError('processLeaseManager.release', err);
-        }
-      } else {
-        server.log.warn(
-          { role: 'EXECUTION_WORKER', instanceId: processLeaseManager.instanceId },
-          'Retaining EXECUTION_WORKER process lease in SQLite because drain timed out or failed with unresolved executions.'
-        );
-      }
-
-      // Step 4: Stop Scheduler
-      try {
-        context.scheduler.stop();
-      } catch (err) {
-        logCleanupError('scheduler.stop', err);
-      }
-
-      // Step 5: Stop Cycle Worker (completes or safely pauses in-flight cycle jobs)
+      // Step 3: Stop Cycle, Media Maintenance, Observer, and OAuth Revocation workers
       try {
         await context.cycleWorker.stop();
       } catch (err) {
         logCleanupError('cycleWorker.stop', err);
       }
-
-      // Step 6: Stop Media Maintenance Service (halting timers & active scan cooperatively)
       try {
         await mediaMaintenance.stop();
       } catch (err) {
         logCleanupError('mediaMaintenance.stop', err);
       }
-
-      // Step 7: Stop Observer Worker
       try {
         await observerWorker.stop();
       } catch (err) {
         logCleanupError('observerWorker.stop', err);
       }
-
-      // Step 8: Stop Heartbeat Service (transitions status to SHUTTING_DOWN in SQLite)
-      try {
-        await context.heartbeatService.stop();
-      } catch (err) {
-        logCleanupError('heartbeatService.stop', err);
+      if (revocationWorker) {
+        try {
+          await revocationWorker.stop();
+        } catch (err) {
+          logCleanupError('revocationWorker.stop', err);
+        }
       }
 
-      // Step 9: Close Fastify HTTP Server (Bounded with 10s timeout)
+      // Step 4: Drain Video Editing, AI Scene Planning, and Scheduled Backup workers before lease release / SQLite close
+      try {
+        const videoDrain = await videoEditingWorker.stop();
+        if (!videoDrain.drained) {
+          drainClean = false;
+          const videoTimeoutErr = new WorkerDrainTimeoutError(
+            `VideoEditingWorker drain timed out after ${workerConfig.VIDEO_WORKER_SHUTDOWN_TIMEOUT_MS}ms with ${videoDrain.timedOutCount} active render job(s) still settling.`,
+            workerConfig.VIDEO_WORKER_SHUTDOWN_TIMEOUT_MS,
+            []
+          );
+          drainFailure ??= videoTimeoutErr;
+          server.log.warn(
+            {
+              timeoutMs: workerConfig.VIDEO_WORKER_SHUTDOWN_TIMEOUT_MS,
+              timedOutCount: videoDrain.timedOutCount,
+            },
+            'VideoEditingWorker drain timed out. Retaining process lease and keeping SQLite open.'
+          );
+        }
+      } catch (err: unknown) {
+        drainClean = false;
+        const wrapped = err instanceof Error ? err : new Error(String(err));
+        drainFailure ??= wrapped;
+        logCleanupError('videoEditingWorker.stop', wrapped);
+      }
+
+      try {
+        const aiDrain = await aiScenePlanningWorker.stop();
+        if (!aiDrain.drained) {
+          drainClean = false;
+          const aiTimeoutErr = new WorkerDrainTimeoutError(
+            `AiScenePlanningWorker drain timed out after ${workerConfig.WORKER_SHUTDOWN_TIMEOUT_MS}ms with ${aiDrain.timedOutCount} active task(s) still settling.`,
+            workerConfig.WORKER_SHUTDOWN_TIMEOUT_MS,
+            []
+          );
+          drainFailure ??= aiTimeoutErr;
+          server.log.warn(
+            {
+              timeoutMs: workerConfig.WORKER_SHUTDOWN_TIMEOUT_MS,
+              timedOutCount: aiDrain.timedOutCount,
+            },
+            'AiScenePlanningWorker drain timed out. Retaining process lease and keeping SQLite open.'
+          );
+        }
+      } catch (err: unknown) {
+        drainClean = false;
+        const wrapped = err instanceof Error ? err : new Error(String(err));
+        drainFailure ??= wrapped;
+        logCleanupError('aiScenePlanningWorker.stop', wrapped);
+      }
+
+      try {
+        const backupDrain = await backupScheduler.stop(workerConfig.WORKER_SHUTDOWN_TIMEOUT_MS);
+        if (!backupDrain.drained) {
+          drainClean = false;
+          const backupTimeoutErr = new WorkerDrainTimeoutError(
+            `ScheduledBackupService drain timed out after ${workerConfig.WORKER_SHUTDOWN_TIMEOUT_MS}ms.`,
+            workerConfig.WORKER_SHUTDOWN_TIMEOUT_MS,
+            []
+          );
+          drainFailure ??= backupTimeoutErr;
+          server.log.warn(
+            { timeoutMs: workerConfig.WORKER_SHUTDOWN_TIMEOUT_MS },
+            'ScheduledBackupService drain timed out. Retaining process lease and keeping SQLite open.'
+          );
+        }
+      } catch (err: unknown) {
+        drainClean = false;
+        const wrapped = err instanceof Error ? err : new Error(String(err));
+        drainFailure ??= wrapped;
+        logCleanupError('backupScheduler.stop', wrapped);
+      }
+
+      // Step 5: Close Fastify HTTP Server (Bounded with 10s timeout)
       let serverCloseClean = true;
       if (server.server?.listening) {
         try {
@@ -457,19 +651,21 @@ export async function createUnifiedLauncher(options?: UnifiedLauncherOptions): P
         } catch (err: unknown) {
           serverCloseClean = false;
           drainClean = false;
-          drainFailure = err instanceof Error ? err : new Error(String(err));
-          logCleanupError('server.close', drainFailure);
+          drainFailure ??= err instanceof Error ? err : new Error(String(err));
+          logCleanupError('server.close', err);
         }
       }
 
-      // Step 9.5: Drain Draft Media Mutex (Allow in-flight render operations to finish within 10s)
+      // Step 6: Drain Draft Media Mutex (Allow in-flight render operations to finish within 10s)
       let mediaDrainClean = true;
       try {
         const drained = await draftMediaMutex.drain({ gracePeriodMs: 10_000 });
         if (!drained) {
           mediaDrainClean = false;
           drainClean = false;
-          drainFailure = new Error('MediaMutexDrainTimeoutError: In-flight media operations did not drain within 10,000ms.');
+          drainFailure ??= new Error(
+            'MediaMutexDrainTimeoutError: In-flight media operations did not drain within 10,000ms.'
+          );
           server.log.warn(
             { timeoutMs: 10_000 },
             'DraftMediaMutex drain timed out with active render operations still in flight.'
@@ -478,27 +674,58 @@ export async function createUnifiedLauncher(options?: UnifiedLauncherOptions): P
       } catch (err: unknown) {
         mediaDrainClean = false;
         drainClean = false;
-        drainFailure = err instanceof Error ? err : new Error(String(err));
-        logCleanupError('draftMediaMutex.drain', drainFailure);
-      } finally {
-        draftMediaMutex.destroy();
+        drainFailure ??= err instanceof Error ? err : new Error(String(err));
+        logCleanupError('draftMediaMutex.drain', err);
       }
 
-      // Step 10: Close SQLite Database Connection (ONLY IF internally owned AND clean drain!)
-      if (!options?.dbInstance) {
-        if (drainClean && mediaDrainClean && serverCloseClean && !drainFailure) {
-          if (dbInstance.sqlite.open) {
-            try {
-              dbInstance.close();
-            } catch (err) {
-              logCleanupError('dbInstance.close', err);
-            }
-          }
-        } else {
-          server.log.error(
-            'Refusing to close SQLite database connection because unresolved outbox executions, server close, or media operations did not drain cleanly.'
-          );
+      const safeToFinalizeResources = drainClean && mediaDrainClean && serverCloseClean && !drainFailure;
+
+      // Step 7: Conditional Process Lease Release (ONLY after ALL workers, HTTP, backups, and media drained cleanly!)
+      if (safeToFinalizeResources) {
+        try {
+          await processLeaseManager.release();
+        } catch (err) {
+          logCleanupError('processLeaseManager.release', err);
         }
+      } else {
+        server.log.warn(
+          { role: 'EXECUTION_WORKER', instanceId: processLeaseManager.instanceId },
+          'Retaining EXECUTION_WORKER process lease in SQLite because worker, server, or media drain did not complete cleanly.'
+        );
+      }
+
+      // Step 8: Stop Heartbeat Service (transitions status to SHUTTING_DOWN in SQLite while DB is open)
+      try {
+        await context.heartbeatService.stop();
+      } catch (err) {
+        logCleanupError('heartbeatService.stop', err);
+      }
+
+      // Step 9: Close SQLite Database Connection (ONLY IF internally owned AND all work drained cleanly!)
+      if (safeToFinalizeResources) {
+        draftMediaMutex.destroy();
+        if (!options?.dbInstance && dbInstance.sqlite.open) {
+          try {
+            const ckpt = checkpointDatabaseSafely(dbInstance.sqlite, { mode: 'TRUNCATE' });
+            if (ckpt.busy) {
+              server.log.warn(
+                { busyCount: ckpt.busyCount, logFrames: ckpt.logFrames },
+                'SQLite shutdown WAL checkpoint reported busy readers/writers; proceeding cleanly to close.'
+              );
+            }
+          } catch (err) {
+            logCleanupError('checkpointDatabaseSafely', err);
+          }
+          try {
+            dbInstance.close();
+          } catch (err) {
+            logCleanupError('dbInstance.close', err);
+          }
+        }
+      } else if (!options?.dbInstance) {
+        server.log.error(
+          'Refusing to close SQLite database connection because unresolved executions, active workers, server close, or media operations did not drain cleanly.'
+        );
       }
 
       // Step 11: State Finalization
@@ -529,6 +756,13 @@ export async function createUnifiedLauncher(options?: UnifiedLauncherOptions): P
     processLeaseManager,
     draftMediaMutex,
     managedMediaDir: canonicalManagedMediaDir,
+    mediaRuntime,
+    videoEditingWorker,
+    aiScenePlanningWorker,
+    backupService,
+    backupScheduler,
+    revocationWorker,
+    lifecycleService,
     get status() {
       return status;
     },

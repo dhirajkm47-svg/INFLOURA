@@ -672,8 +672,9 @@ export async function runWebResearchTests(): Promise<{
   }
   testsPassed++;
 
-  // 27. End-to-End Pipeline Integration: WebResearchTool -> TrendIntelligenceEngine
-  const trendEngine = new TrendIntelligenceEngine();
+  // 27. End-to-End Pipeline Integration: WebResearchTool -> TrendIntelligenceEngine (clock-independent)
+  const deterministicNowMs = Date.parse('2026-09-12T00:00:00Z');
+  const trendEngine = new TrendIntelligenceEngine({ clockFn: () => deterministicNowMs });
   const trendAnalysisResult = await trendEngine.analyze({
     researchResults: [tavilyRes20],
     minConfidenceThreshold: 0.25,
@@ -686,6 +687,18 @@ export async function runWebResearchTests(): Promise<{
     !trendAnalysisResult.trends[0]?.id
   ) {
     throw new Error(`Test 27 Failed: Downstream TrendIntelligenceEngine failed to process Tavily research results: ${JSON.stringify(trendAnalysisResult)}`);
+  }
+
+  // Controlled decay check under advanced reference timestamp (+180 days)
+  const decayedAnalysis = await trendEngine.analyze(
+    { researchResults: [tavilyRes20], minConfidenceThreshold: 0.05 },
+    { referenceTimeMs: deterministicNowMs + 180 * 86_400_000 }
+  );
+  if (
+    decayedAnalysis.trends.length === 0 ||
+    decayedAnalysis.trends[0]!.score.recencyScore >= trendAnalysisResult.trends[0]!.score.recencyScore
+  ) {
+    throw new Error('Test 27 Failed: Controlled referenceTimeMs decay did not lower recencyScore.');
   }
   testsPassed++;
 

@@ -199,12 +199,38 @@ export interface FfmpegBinaryResolverOptions {
   fileExistsFn?: (filePath: string) => Promise<boolean>;
 }
 
+export interface FfmpegCapabilitiesReport {
+  isAvailable: boolean;
+  ffmpegAvailable: boolean;
+  ffprobeAvailable: boolean;
+  source?: ResolvedFfmpegBinaries['source'] | undefined;
+  ffmpegVersion?: string | undefined;
+  ffprobeVersion?: string | undefined;
+  codecs: {
+    libx264: boolean;
+    aac: boolean;
+  };
+  filters: {
+    ass: boolean;
+    subtitles: boolean;
+    xfade: boolean;
+    acrossfade: boolean;
+    ebur128: boolean;
+    silencedetect: boolean;
+    blackdetect: boolean;
+    freezedetect: boolean;
+  };
+  diagnosticHint?: string | undefined;
+  error?: string | undefined;
+}
+
 /**
  * FFmpeg Binary Resolver Contract
  */
 export interface IFfmpegBinaryResolver {
   resolveBinaries(): Promise<ResolvedFfmpegBinaries>;
   checkAvailability(): Promise<{ isAvailable: boolean; binaries?: ResolvedFfmpegBinaries; error?: string }>;
+  probeCapabilities?(options?: { timeoutMs?: number | undefined }): Promise<FfmpegCapabilitiesReport>;
 }
 
 /**

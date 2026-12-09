@@ -1,0 +1,26 @@
+# Git & workspace noise
+.git
+.gitignore
+node_modules
+**/node_modules
+.infloura
+dist
+**/dist
+
+# Secrets & local runtime env files
+.env
+.env.*
+!.env.example
+
+# Logs, temporary test outputs, and local DB artifacts
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.log
+tmp
+temp
+coverage
+.turbo

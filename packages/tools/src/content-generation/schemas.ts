@@ -4,7 +4,12 @@ import {
   ContentStrategySchema,
   DistributionChannelSchema,
 } from '../content-strategy/schemas.js';
-import { RenderedMediaAssetSchema } from '@infloura/schemas';
+import {
+  CampaignBriefSchema,
+  ContentFormatSchema as DraftFormatSchema,
+  ContentPlatformSchema as DraftPlatformSchema,
+  RenderedMediaAssetSchema,
+} from '@infloura/schemas';
 import { TrendEvidenceReferenceSchema } from '../trend-intelligence/schemas.js';
 
 /**
@@ -247,6 +252,20 @@ export const GeneratedContentSchema = z.object({
 });
 
 /**
+ * Strict allowlist of legitimate user-editable content fields that may be protected
+ */
+export const ProtectedContentFieldSchema = z.enum([
+  'title',
+  'hookText',
+  'primaryBody',
+  'caption',
+  'callToActionText',
+  'keywordTrigger',
+  'hashtags',
+  'visualSuggestions',
+]);
+
+/**
  * Input Schema for Content Generation Engine
  */
 export const ContentGenerationInputSchema = z.object({
@@ -259,6 +278,48 @@ export const ContentGenerationInputSchema = z.object({
   revisionReason: z.string().optional(),
   version: z.number().int().positive().default(1),
   generatedAt: z.string().optional(),
+  protectedFields: z.array(ProtectedContentFieldSchema).default([]),
+  existingDraftContent: z.record(z.unknown()).optional(),
+});
+
+/**
+ * Multi-Format Campaign Brief Generation Schemas (P2)
+ */
+export const MultiFormatDraftItemSchema = z.object({
+  platform: DraftPlatformSchema,
+  format: DraftFormatSchema,
+  content: GeneratedContentSchema,
+});
+
+export const SkippedCombinationSchema = z.object({
+  platform: DraftPlatformSchema,
+  format: DraftFormatSchema,
+  reason: z.string().min(1),
+});
+
+export const MultiFormatGenerationInputSchema = z.object({
+  strategy: ContentStrategySchema,
+  brief: CampaignBriefSchema,
+  brandVoice: BrandVoiceConfigSchema.default({}),
+  verifiedProductFacts: z.array(VerifiedProductFactSchema).optional(),
+  formatConstraints: FormatConstraintConfigSchema.default({}),
+  requestedVariant: z.enum(['DIRECT', 'EDUCATIONAL', 'STORYTELLING']).default('DIRECT'),
+  strictCompatibility: z.boolean().default(false),
+  generatedAt: z.string().optional(),
+});
+
+export const MultiFormatGenerationResultSchema = z.object({
+  generatedAt: z.string(),
+  drafts: z.array(MultiFormatDraftItemSchema),
+  skippedCombinations: z.array(SkippedCombinationSchema),
+  summary: z.object({
+    strategyId: z.string(),
+    requestedCombinationsCount: z.number().int().nonnegative(),
+    generatedDraftsCount: z.number().int().nonnegative(),
+    skippedCombinationsCount: z.number().int().nonnegative(),
+    durationMs: z.number().nonnegative(),
+  }),
+  warnings: z.array(z.string()),
 });
 
 /**

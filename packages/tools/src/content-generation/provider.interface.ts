@@ -5,6 +5,7 @@ import type {
   FormatConstraintConfig,
   StructuredContent,
   VerifiedProductFact,
+  ProtectedContentField,
 } from './types.js';
 
 export interface ProviderGenerationInput {
@@ -15,6 +16,8 @@ export interface ProviderGenerationInput {
   verifiedProductFacts: VerifiedProductFact[];
   formatConstraints: FormatConstraintConfig;
   revisionReason?: string | undefined;
+  protectedFields?: ProtectedContentField[] | undefined;
+  existingDraftContent?: Record<string, unknown> | undefined;
 }
 
 export interface ProviderGenerationOutput {

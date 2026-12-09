@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import type { CampaignBrief } from '@infloura/schemas';
 import type {
   IContentGenerationProvider,
   ProviderGenerationInput,
@@ -18,7 +19,245 @@ import type {
 export class MockContentGenerationProvider implements IContentGenerationProvider {
   public name = 'mock-template-copywriter-v1';
 
+  /**
+   * Generates deterministic, business-agnostic creative copy strictly grounded in CampaignBrief
+   * without hardcoded InstaFlow text or invented metrics/testimonials.
+   */
+  private generateCampaignBriefDraft(
+    input: ProviderGenerationInput,
+    brief: CampaignBrief
+  ): ProviderGenerationOutput {
+    const startTime = Date.now();
+    const { strategy, contentType, variant, revisionReason } = input;
+    const brandSlug = brief.businessName.toLowerCase().replace(/[^a-z0-9]/g, '') || 'brand';
+    const constraintNote =
+      brief.keyConstraints.length > 0
+        ? `Respect brief constraints: ${brief.keyConstraints.join('; ')}.`
+        : 'All claims restricted strictly to brief-supplied product context.';
+
+    let title = `${brief.businessName}: ${contentType} (${variant})`;
+    let hookText = '';
+    let primaryBody = '';
+    let caption = '';
+    let callToActionText = `${brief.marketingObjective} with ${brief.businessName}.`;
+    const hashtags: string[] = [`#${brandSlug}`, '#marketingstrategy', '#productspotlight'];
+    const visualSuggestions: string[] = [
+      `Creative suggestion (not a verified claim): Highlight ${brief.businessName} cleanly with voice "${brief.brandVoice}".`,
+      `Creative suggestion (visual cue): Frame takeaway directly for ${brief.targetAudience}.`,
+    ];
+    let structuredContent: StructuredContent;
+
+    switch (contentType) {
+      case 'INSTAGRAM_REEL':
+      case 'YOUTUBE_SHORT': {
+        const spokenHook =
+          variant === 'STORYTELLING'
+            ? `Designed for ${brief.targetAudience}: take a closer look at ${brief.businessName}.`
+            : `Built for ${brief.targetAudience}: here is what ${brief.businessName} offers.`;
+
+        const reelStructure: InstagramReelStructure = {
+          hook: {
+            spokenHook,
+            visualHook: `Creative suggestion: Opening shot introducing ${brief.businessName} for ${brief.targetAudience}.`,
+            onScreenTitle: `${brief.businessName} Overview`,
+          },
+          beats: [
+            {
+              beatNumber: 1,
+              timestampSeconds: 'Hook',
+              spokenScript: spokenHook,
+              visualDirection: `Creative suggestion: Subject speaking directly in "${brief.brandVoice}" tone.`,
+              onScreenText: brief.businessName,
+            },
+            {
+              beatNumber: 2,
+              timestampSeconds: 'Context',
+              spokenScript: `Supplied product summary: ${brief.productSummary}.`,
+              visualDirection: 'Creative suggestion: Clean product detail closeup matching supplied summary.',
+              onScreenText: 'Core Offering',
+            },
+            {
+              beatNumber: 3,
+              timestampSeconds: 'Value',
+              spokenScript: `Tailored for ${brief.targetAudience} aligned with ${brief.marketingObjective}.`,
+              visualDirection: `Creative suggestion: On-screen summary card (${constraintNote}).`,
+              onScreenText: 'Audience Fit',
+            },
+            {
+              beatNumber: 4,
+              timestampSeconds: 'CTA',
+              spokenScript: callToActionText,
+              visualDirection: `Creative suggestion: End card highlighting ${brief.businessName}.`,
+              onScreenText: brief.businessName,
+            },
+          ],
+          callToAction: {
+            spokenCta: callToActionText,
+            visualEnding: `${brief.businessName} — ${brief.marketingObjective}`,
+          },
+          caption: `${spokenHook}\n\n${brief.productSummary}\n\nGoal: ${brief.marketingObjective}\n(${constraintNote})`,
+          suggestedAudioType: 'TALKING_HEAD',
+        };
+
+        hookText = spokenHook;
+        primaryBody = reelStructure.beats.map((b) => `[${b.timestampSeconds}] ${b.spokenScript}`).join('\n');
+        caption = reelStructure.caption;
+        structuredContent = reelStructure;
+        break;
+      }
+
+      case 'INSTAGRAM_CAROUSEL':
+      case 'LINKEDIN_CAROUSEL': {
+        hookText = `${brief.businessName}: Key Guide for ${brief.targetAudience}`;
+        const carouselStructure: CarouselStructure = {
+          slides: [
+            {
+              slideNumber: 1,
+              headline: hookText,
+              bodyPoints: [
+                `Built for ${brief.targetAudience}`,
+                `Brand voice: ${brief.brandVoice}`,
+              ],
+              visualLayoutNote: `Creative suggestion: Title card introducing ${brief.businessName}.`,
+              slideType: 'HOOK',
+            },
+            {
+              slideNumber: 2,
+              headline: 'Supplied Product Summary',
+              bodyPoints: [
+                brief.productSummary,
+                `Objective: ${brief.marketingObjective}`,
+              ],
+              visualLayoutNote: 'Creative suggestion: Product details panel with clean typography.',
+              slideType: 'CONTEXT',
+            },
+            {
+              slideNumber: 3,
+              headline: 'Audience Fit & Guardrails',
+              bodyPoints: [
+                `Primary audience: ${brief.targetAudience}`,
+                constraintNote,
+              ],
+              visualLayoutNote: 'Creative suggestion: Bullet summary highlighting verified constraints.',
+              slideType: 'TACTIC',
+            },
+            {
+              slideNumber: 4,
+              headline: `Next Step with ${brief.businessName}`,
+              bodyPoints: [callToActionText],
+              visualLayoutNote: `Creative suggestion: Closing CTA panel for ${brief.businessName}.`,
+              slideType: 'CTA',
+            },
+          ],
+          caption: `${hookText}\n\n${brief.productSummary}\n\n${callToActionText}\n\n#${brandSlug}`,
+          callToActionSlide: {
+            headline: brief.marketingObjective,
+            actionInstruction: callToActionText,
+          },
+        };
+
+        primaryBody = carouselStructure.slides
+          .map((s) => `Slide ${s.slideNumber}: ${s.headline}\n${s.bodyPoints.join('\n')}`)
+          .join('\n\n');
+        caption = carouselStructure.caption;
+        structuredContent = carouselStructure;
+        break;
+      }
+
+      case 'LINKEDIN_POST': {
+        hookText = `For ${brief.targetAudience}: introducing ${brief.businessName}.`;
+        const linkedinStructure: LinkedInPostStructure = {
+          hookLines: [
+            hookText,
+            `Campaign focus: ${brief.marketingObjective}`,
+          ],
+          coreInsight: brief.productSummary,
+          bulletTakeaways: [
+            `Audience focus: ${brief.targetAudience}`,
+            `Brand voice: ${brief.brandVoice}`,
+            constraintNote,
+          ],
+          closingQuestion: `How is your team evaluating solutions aligned with ${brief.marketingObjective}?`,
+          callToAction: callToActionText,
+        };
+
+        primaryBody = `${linkedinStructure.coreInsight}\n\n${linkedinStructure.bulletTakeaways.join('\n')}\n\n${linkedinStructure.closingQuestion}`;
+        caption = `${linkedinStructure.hookLines.join('\n')}\n\n${primaryBody}\n\n${linkedinStructure.callToAction}`;
+        structuredContent = linkedinStructure;
+        break;
+      }
+
+      case 'BLOG_POST':
+      case 'CASE_STUDY':
+      default: {
+        hookText = `${brief.businessName}: ${brief.marketingObjective}`;
+        const blogStructure: BlogPostStructure = {
+          h1Title: hookText,
+          metaDescription: `${brief.businessName} guide for ${brief.targetAudience}: ${brief.productSummary}`,
+          introduction: `${brief.businessName} addresses ${brief.targetAudience} with an offering summarized as: ${brief.productSummary}.`,
+          sections: [
+            {
+              h2Heading: `Overview for ${brief.targetAudience}`,
+              bodyParagraphs: [
+                `Campaign objective: ${brief.marketingObjective}.`,
+                `Editorial tone: ${brief.brandVoice}.`,
+              ],
+              calloutTip: `Creative suggestion: Keep framing aligned strictly with supplied brief context.`,
+            },
+            {
+              h2Heading: 'Supplied Product Context & Guardrails',
+              bodyParagraphs: [
+                `Verified brief summary: ${brief.productSummary}.`,
+                constraintNote,
+              ],
+            },
+          ],
+          conclusion: `${brief.businessName} centers every message on clarity for ${brief.targetAudience}.`,
+          finalCta: callToActionText,
+        };
+
+        primaryBody = blogStructure.sections
+          .map((s) => `## ${s.h2Heading}\n\n${s.bodyParagraphs.join('\n\n')}`)
+          .join('\n\n');
+        caption = blogStructure.metaDescription;
+        structuredContent = blogStructure;
+        break;
+      }
+    }
+
+    if (revisionReason) {
+      title = `${title} (Revised: ${revisionReason})`;
+    }
+
+    const durationMs = Date.now() - startTime;
+    const payloadHash = crypto
+      .createHash('sha256')
+      .update(`${strategy.id}::${contentType}::${variant}::${hookText}`)
+      .digest('hex');
+
+    return {
+      title,
+      hookText,
+      primaryBody,
+      caption,
+      callToActionText,
+      hashtags,
+      visualSuggestions,
+      structuredContent,
+      generationMetadata: {
+        providerName: this.name,
+        modelName: 'deterministic-brief-template-v1',
+        durationMs,
+        payloadHash,
+      },
+    };
+  }
+
   public async generateDraft(input: ProviderGenerationInput): Promise<ProviderGenerationOutput> {
+    if (input.strategy.campaignBriefContext) {
+      return this.generateCampaignBriefDraft(input, input.strategy.campaignBriefContext);
+    }
+
     const startTime = Date.now();
     const { strategy, contentType, variant, revisionReason } = input;
 

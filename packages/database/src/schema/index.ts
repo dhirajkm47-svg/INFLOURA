@@ -14,3 +14,6 @@ export * from './orchestrator.js';
 export * from './schedules.js';
 export * from './heartbeats.js';
 export * from './leases.js';
+export * from './oauth.js';
+export * from './video-editing.js';
+export * from './media-assets.js';

@@ -2,7 +2,7 @@ import type { FastifyPluginAsync } from 'fastify';
 import type { ApplicationContext } from '@infloura/tools';
 import { createApplicationContext } from '@infloura/tools';
 import type { ApiRepositories } from '../../plugins/container.js';
-import type { IAuthenticator } from '../../security/index.js';
+import type { IAuthenticator, IWorkspaceAuthorizationService } from '../../security/index.js';
 import { healthRoutes } from './health.js';
 import { authRoutes } from './auth.js';
 import { trendRoutes } from './trends.js';
@@ -17,9 +17,14 @@ import { instaflowRoutes } from './instaflow.js';
 import { schedulerRoutes } from './scheduler.js';
 import { workerRoutes } from './worker.js';
 import { mediaRoutes } from './media.js';
+import { videoProjectRoutes, type VideoProjectRoutesOptions } from './video-projects.js';
+import { mediaAssetRoutes, type MediaAssetRoutesOptions } from './media-assets.js';
 
 export interface V1RoutesOptions {
+  workspaceAuthService?: IWorkspaceAuthorizationService | undefined;
   contentDrafts?: ContentDraftRoutesOptions | undefined;
+  videoProjects?: VideoProjectRoutesOptions | undefined;
+  mediaAssets?: MediaAssetRoutesOptions | undefined;
   managedMediaDir?: string | undefined;
 }
 
@@ -66,17 +71,30 @@ export const v1Routes = (
     await fastify.register(opportunityRoutes(context.repositories, authenticator));
 
     // 3. Content Drafts, Media Streaming & Human Approvals
-    await fastify.register(contentDraftRoutes(context.repositories, authenticator, options?.contentDrafts));
+    await fastify.register(
+      contentDraftRoutes(context.repositories, authenticator, {
+        ...options?.contentDrafts,
+        workspaceAuthService: options?.contentDrafts?.workspaceAuthService ?? options?.workspaceAuthService,
+      })
+    );
     await fastify.register(
       mediaRoutes(context.repositories, authenticator, {
         managedMediaDir: options?.managedMediaDir ?? options?.contentDrafts?.managedMediaDir,
       })
     );
-    await fastify.register(approvalRoutes(context.repositories, authenticator));
+    await fastify.register(
+      approvalRoutes(context, authenticator, {
+        workspaceAuthService: options?.workspaceAuthService,
+      })
+    );
     await fastify.register(outboxRoutes(context.repositories, authenticator));
 
     // 4. Step 18–23 Marketing Cycles & Durable Orchestrator
-    await fastify.register(cycleRoutes(context, authenticator));
+    await fastify.register(
+      cycleRoutes(context, authenticator, {
+        workspaceAuthService: options?.workspaceAuthService,
+      })
+    );
 
     // 5. Step 16/22 Analytics & Conversion Attribution
     await fastify.register(analyticsRoutes(context, authenticator));
@@ -90,5 +108,27 @@ export const v1Routes = (
     // 8. Step 24 Background Scheduler & Worker Endpoints
     await fastify.register(schedulerRoutes(context, authenticator));
     await fastify.register(workerRoutes(context, authenticator));
+
+    // 9. AI Video Editing V1 Control-Plane Routes (Workspace-Scoped)
+    await fastify.register(
+      videoProjectRoutes(authenticator, {
+        ...options?.videoProjects,
+        workspaceAuthService: options?.videoProjects?.workspaceAuthService ?? options?.workspaceAuthService,
+      })
+    );
+
+    // 10. AI Video Editing V1 M4.3 Media Asset Ingestion & Project Linking Routes
+    await fastify.register(
+      mediaAssetRoutes(authenticator, {
+        ...options?.mediaAssets,
+        workspaceAuthService: options?.mediaAssets?.workspaceAuthService ?? options?.workspaceAuthService,
+        managedMediaDir: options?.mediaAssets?.managedMediaDir ?? options?.managedMediaDir,
+      })
+    );
   };
 };
+
+export { oauthRoutes, type OAuthRoutesOptions } from './oauth.js';
+export { videoProjectRoutes, type VideoProjectRoutesOptions } from './video-projects.js';
+export { mediaAssetRoutes, type MediaAssetRoutesOptions, toPublicMediaAssetDto } from './media-assets.js';
+

@@ -7,6 +7,7 @@ import { ApprovalsPage } from './pages/ApprovalsPage.js';
 import { IntelligencePage } from './pages/IntelligencePage.js';
 import { OptimizationPage } from './pages/OptimizationPage.js';
 import { SystemPage } from './pages/SystemPage.js';
+import { VideoStudioPage } from './pages/VideoStudioPage.js';
 import { CycleLauncherModal } from './components/cycles/CycleLauncherModal.js';
 import { OperatorAuthModal } from './components/auth/OperatorAuthModal.js';
 import { Button } from './components/common/Button.js';
@@ -159,6 +160,7 @@ export const App: React.FC = () => {
         ) : (
           <>
             {activeTab === 'runs' && <RunsPage />}
+            {activeTab === 'video-studio' && <VideoStudioPage />}
             {activeTab === 'approvals' && <ApprovalsPage />}
             {activeTab === 'intelligence' && <IntelligencePage />}
             {activeTab === 'optimization' && <OptimizationPage />}

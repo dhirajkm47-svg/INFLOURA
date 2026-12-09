@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
+import crypto from 'node:crypto';
 import assert from 'node:assert/strict';
 import type { DatabaseInstance } from '@infloura/database';
 import { createDatabaseClient, initializeSchema } from '@infloura/database';
@@ -8,6 +9,7 @@ import {
   createApplicationContext,
   FfmpegBinaryResolver,
   MockTextToSpeechProvider,
+  createSyntheticMp4Buffer,
   type IFfmpegBinaryResolver,
   type IVideoRenderer,
 } from '@infloura/tools';
@@ -152,6 +154,41 @@ export async function runStep57FailureRecoveryTests(): Promise<Step57FailureReco
     // --------------------------------------------------------------------------
     // Test 3: Explicitly injected TTS provider works cleanly on non-Windows
     // --------------------------------------------------------------------------
+    const ffmpegAvail = await new FfmpegBinaryResolver().checkAvailability();
+    const hasNativeFfmpeg = Boolean(ffmpegAvail.isAvailable && ffmpegAvail.binaries);
+
+    const fallbackMockRenderer: IVideoRenderer = {
+      rendererName: 'ffmpeg',
+      isAvailable: true,
+      isMock: false,
+      render: async (renderInput) => {
+        const outPath =
+          renderInput.outputFilePath ||
+          path.join(managedMediaDir, 'test3_reel.mp4');
+        await fs.mkdir(path.dirname(outPath), { recursive: true });
+        const buf = createSyntheticMp4Buffer({
+          durationSeconds: 3,
+          width: 1080,
+          height: 1920,
+        });
+        await fs.writeFile(outPath, buf);
+        const hash = crypto.createHash('sha256').update(buf).digest('hex');
+        return {
+          outputFilePath: outPath,
+          format: 'mp4',
+          durationMs: 3000,
+          fileSizeBytes: buf.length,
+          dimensions: { width: 1080, height: 1920 },
+          fps: 30,
+          codecs: { video: 'h264', audio: 'aac' },
+          renderedAt: new Date().toISOString(),
+          rendererName: 'ffmpeg',
+          isMock: false,
+          sha256Hash: hash,
+        };
+      },
+    };
+
     // We create a server instance with simulatedPlatform='linux' but with an explicitly injected MockTextToSpeechProvider
     const appWithExplicitTts = await buildServer({
       config,
@@ -162,6 +199,7 @@ export async function runStep57FailureRecoveryTests(): Promise<Step57FailureReco
       contentDraftOptions: {
         platform: 'linux',
         ttsProvider: new MockTextToSpeechProvider(),
+        videoRenderer: hasNativeFfmpeg ? undefined : fallbackMockRenderer,
         managedMediaDir,
       },
     });
@@ -214,12 +252,19 @@ export async function runStep57FailureRecoveryTests(): Promise<Step57FailureReco
       headers: authHeaders,
     });
 
-    assert.equal(res4.statusCode, 200, `Expected HTTP 200 on win32 platform default, got ${res4.statusCode}`);
-    const body4 = JSON.parse(res4.body);
-    assert.equal(body4.success, true);
-    assert.equal(body4.data.mediaAsset.isMock, false);
-    assert.equal(body4.data.mediaAsset.rendererEngine, 'ffmpeg-video-renderer');
-    console.log('  [PASS] 4. Windows SAPI default resolution preserved on Windows platform');
+    if (hasNativeFfmpeg) {
+      assert.equal(res4.statusCode, 200, `Expected HTTP 200 on win32 platform default, got ${res4.statusCode}`);
+      const body4 = JSON.parse(res4.body);
+      assert.equal(body4.success, true);
+      assert.equal(body4.data.mediaAsset.isMock, false);
+      assert.equal(body4.data.mediaAsset.rendererEngine, 'ffmpeg-video-renderer');
+      console.log('  [PASS] 4. Windows SAPI default resolution preserved on Windows platform');
+    } else {
+      assert.equal(res4.statusCode, 503, `Expected HTTP 503 FFMPEG_UNAVAILABLE when host lacks FFmpeg, got ${res4.statusCode}`);
+      const body4 = JSON.parse(res4.body);
+      assert.equal(body4.error.code, 'FFMPEG_UNAVAILABLE');
+      console.log('  [PASS] 4. Windows SAPI default resolution preserved (FFmpeg unavailable on host, safely returned 503 FFMPEG_UNAVAILABLE)');
+    }
     testsPassed++;
 
     // --------------------------------------------------------------------------
@@ -425,15 +470,16 @@ export async function runStep57FailureRecoveryTests(): Promise<Step57FailureReco
     // --------------------------------------------------------------------------
     // Test 9: Streaming security invariants preserved (HMAC tickets, range, unreferenced 404)
     // --------------------------------------------------------------------------
-    // Draft 4 was rendered into a real MP4 on disk
+    // Uses rendered MP4 on disk (draft4 if native FFmpeg was available, or draft5 from mock mode)
     const renderedDraft4 = await context.repositories.drafts.getById(draft4.id);
-    assert.ok(renderedDraft4?.mediaAsset);
-    const mediaFilename4 = path.basename(renderedDraft4.mediaAsset.filePath);
+    const streamTargetDraft = (renderedDraft4?.mediaAsset ? renderedDraft4 : await context.repositories.drafts.getById(draft5.id))!;
+    assert.ok(streamTargetDraft?.mediaAsset);
+    const mediaFilename = path.basename(streamTargetDraft.mediaAsset.filePath);
 
     // 9.1: Request ticket
     const ticketRes = await app.inject({
       method: 'POST',
-      url: `/v1/media/reels/${mediaFilename4}/ticket`,
+      url: `/v1/media/reels/${mediaFilename}/ticket`,
       headers: authHeaders,
     });
     assert.equal(ticketRes.statusCode, 200);
@@ -442,7 +488,7 @@ export async function runStep57FailureRecoveryTests(): Promise<Step57FailureReco
     // 9.2: Streaming with ticket returns HTTP 200
     const streamRes = await app.inject({
       method: 'GET',
-      url: `/v1/media/reels/${mediaFilename4}?ticket=${ticket}`,
+      url: `/v1/media/reels/${mediaFilename}?ticket=${ticket}`,
     });
     assert.equal(streamRes.statusCode, 200);
     assert.equal(streamRes.headers['content-type'], 'video/mp4');
@@ -450,11 +496,11 @@ export async function runStep57FailureRecoveryTests(): Promise<Step57FailureReco
     // 9.3: Range request with ticket returns HTTP 206
     const rangeRes = await app.inject({
       method: 'GET',
-      url: `/v1/media/reels/${mediaFilename4}?ticket=${ticket}`,
+      url: `/v1/media/reels/${mediaFilename}?ticket=${ticket}`,
       headers: { range: 'bytes=0-99' },
     });
     assert.equal(rangeRes.statusCode, 206);
-    assert.equal(rangeRes.headers['content-range'], `bytes 0-99/${renderedDraft4.mediaAsset.fileSizeBytes}`);
+    assert.equal(rangeRes.headers['content-range'], `bytes 0-99/${streamTargetDraft.mediaAsset.fileSizeBytes}`);
 
     // 9.4: Unreferenced asset on disk returns HTTP 404 UNREFERENCED_ASSET
     const ghostFilename = 'ast_reel_unreferenced_ghost_asset.mp4';

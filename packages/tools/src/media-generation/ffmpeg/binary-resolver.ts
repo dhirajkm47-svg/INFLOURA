@@ -1,9 +1,11 @@
+import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type {
   IFfmpegBinaryResolver,
   ResolvedFfmpegBinaries,
   FfmpegBinaryResolverOptions,
+  FfmpegCapabilitiesReport,
 } from '../types.js';
 import { VideoRenderError } from '../errors.js';
 
@@ -244,6 +246,134 @@ export class FfmpegBinaryResolver implements IFfmpegBinaryResolver {
       return { isAvailable: true, binaries };
     } catch (err: any) {
       return { isAvailable: false, error: err.message };
+    }
+  }
+
+  /**
+   * Executes a bounded read-only version/filter/codec capability probe against local FFmpeg & FFprobe.
+   * Never invokes shells, never downloads binaries, and degrades cleanly when binaries are absent.
+   */
+  public async probeCapabilities(options?: {
+    spawnFn?: ((command: string, args: string[], options?: any) => ChildProcess) | undefined;
+    timeoutMs?: number | undefined;
+  }): Promise<FfmpegCapabilitiesReport> {
+    const avail = await this.checkAvailability();
+    const diagnosticHint =
+      'Install FFmpeg & FFprobe (e.g. "winget install Gyan.FFmpeg" on Windows, "brew install ffmpeg" on macOS, or "apt install ffmpeg" on Linux) or set FFMPEG_PATH / FFPROBE_PATH.';
+
+    if (!avail.isAvailable || !avail.binaries) {
+      return {
+        isAvailable: false,
+        ffmpegAvailable: false,
+        ffprobeAvailable: false,
+        codecs: { libx264: false, aac: false },
+        filters: {
+          ass: false,
+          subtitles: false,
+          xfade: false,
+          acrossfade: false,
+          ebur128: false,
+          silencedetect: false,
+          blackdetect: false,
+          freezedetect: false,
+        },
+        diagnosticHint,
+        error: avail.error,
+      };
+    }
+
+    const spawnFn = options?.spawnFn ?? spawn;
+    const timeoutMs = Math.min(10_000, Math.max(500, options?.timeoutMs ?? 4_000));
+
+    const runBounded = (cmd: string, args: string[]): Promise<string> =>
+      new Promise((resolve, reject) => {
+        let out = '';
+        let settled = false;
+        const child = spawnFn(cmd, args, { shell: false, stdio: ['ignore', 'pipe', 'pipe'] });
+        const timer = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          try {
+            child.kill('SIGTERM');
+          } catch {
+            // ignore
+          }
+          reject(new Error(`Capability probe timed out after ${timeoutMs}ms`));
+        }, timeoutMs);
+
+        const onChunk = (c: Buffer) => {
+          if (out.length < 131_072) {
+            out += c.toString('utf-8');
+          }
+        };
+        child.stdout?.on('data', onChunk);
+        child.stderr?.on('data', onChunk);
+        child.once('error', (err) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          reject(err);
+        });
+        child.once('exit', (code) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          if (code === 0) resolve(out);
+          else reject(new Error(`Probe exited with code ${code}`));
+        });
+      });
+
+    try {
+      const [ffmpegVerRaw, ffprobeVerRaw, encodersRaw, filtersRaw] = await Promise.all([
+        runBounded(avail.binaries.ffmpegPath, ['-version']),
+        runBounded(avail.binaries.ffprobePath, ['-version']),
+        runBounded(avail.binaries.ffmpegPath, ['-hide_banner', '-encoders']),
+        runBounded(avail.binaries.ffmpegPath, ['-hide_banner', '-filters']),
+      ]);
+
+      const firstLine = (s: string) => s.split(/\r?\n/)[0]?.trim() || undefined;
+      return {
+        isAvailable: true,
+        ffmpegAvailable: true,
+        ffprobeAvailable: true,
+        source: avail.binaries.source,
+        ffmpegVersion: firstLine(ffmpegVerRaw),
+        ffprobeVersion: firstLine(ffprobeVerRaw),
+        codecs: {
+          libx264: /\blibx264\b/i.test(encodersRaw),
+          aac: /\baac\b/i.test(encodersRaw),
+        },
+        filters: {
+          ass: /\bass\b/i.test(filtersRaw),
+          subtitles: /\bsubtitles\b/i.test(filtersRaw),
+          xfade: /\bxfade\b/i.test(filtersRaw),
+          acrossfade: /\bacrossfade\b/i.test(filtersRaw),
+          ebur128: /\bebur128\b/i.test(filtersRaw),
+          silencedetect: /\bsilencedetect\b/i.test(filtersRaw),
+          blackdetect: /\bblackdetect\b/i.test(filtersRaw),
+          freezedetect: /\bfreezedetect\b/i.test(filtersRaw),
+        },
+      };
+    } catch (err: unknown) {
+      return {
+        isAvailable: false,
+        ffmpegAvailable: true,
+        ffprobeAvailable: true,
+        source: avail.binaries.source,
+        codecs: { libx264: false, aac: false },
+        filters: {
+          ass: false,
+          subtitles: false,
+          xfade: false,
+          acrossfade: false,
+          ebur128: false,
+          silencedetect: false,
+          blackdetect: false,
+          freezedetect: false,
+        },
+        diagnosticHint,
+        error: err instanceof Error ? err.message : 'Capability probe failed',
+      };
     }
   }
 }

@@ -2,6 +2,8 @@ import path from 'node:path';
 import {
   createDatabaseClient,
   initializeSchema,
+  checkpointDatabaseSafely,
+  SqliteVideoEditingJobRepository,
   type DatabaseInstance,
 } from '@infloura/database';
 import {
@@ -15,6 +17,10 @@ import {
   MediaMaintenanceService,
   WorkerDrainTimeoutError,
   DatabaseProcessLeaseManager,
+  createMediaRuntimeCore,
+  VideoEditingWorker,
+  AiScenePlanningWorker,
+  type MediaRuntimeCore,
   type ApplicationContext,
 } from '@infloura/tools';
 import { SecretSanitizer } from '@infloura/shared';
@@ -33,6 +39,7 @@ export type StandaloneWorkerStatus =
 export interface StandaloneWorkerOptions {
   config?: (Partial<WorkerConfig> & Record<string, unknown>) | undefined;
   dbInstance?: DatabaseInstance | undefined;
+  r2FetchFn?: typeof fetch | undefined;
   logger?: {
     info?: (obj: unknown, msg: string) => void;
     warn?: (obj: unknown, msg: string) => void;
@@ -43,9 +50,12 @@ export interface StandaloneWorkerOptions {
 export interface StandaloneWorkerInstance {
   readonly context: ApplicationContext;
   readonly dbInstance: DatabaseInstance;
+  readonly mediaRuntime: MediaRuntimeCore;
   readonly outboxWorker: ExecutionWorker;
   readonly observerWorker: TelemetryObserverWorker;
   readonly mediaMaintenance: MediaMaintenanceService;
+  readonly videoEditingWorker: VideoEditingWorker;
+  readonly aiScenePlanningWorker: AiScenePlanningWorker;
   readonly processLeaseManager: DatabaseProcessLeaseManager;
   readonly status: StandaloneWorkerStatus;
   readonly isStarted: boolean;
@@ -74,6 +84,28 @@ export async function createStandaloneWorker(
   }
 
   const context = createApplicationContext({ dbInstance });
+
+  const resolvedMediaDir = path.resolve(config.INFLOURA_MANAGED_MEDIA_DIR);
+  const mediaRuntime = await createMediaRuntimeCore({
+    dbInstance,
+    managedMediaDir: resolvedMediaDir,
+    limitsProfile: config.INFLOURA_MEDIA_LIMITS_PROFILE ?? 'default',
+    ffmpegPath: config.FFMPEG_PATH,
+    ffprobePath: config.FFPROBE_PATH,
+    storageProvider: config.INFLOURA_MEDIA_STORAGE_PROVIDER,
+    r2: {
+      accountId: config.INFLOURA_R2_ACCOUNT_ID,
+      endpoint: config.INFLOURA_R2_ENDPOINT,
+      bucket: config.INFLOURA_R2_BUCKET,
+      accessKeyId: config.INFLOURA_R2_ACCESS_KEY_ID,
+      secretAccessKey: config.INFLOURA_R2_SECRET_ACCESS_KEY,
+      region: config.INFLOURA_R2_REGION,
+      keyPrefix: config.INFLOURA_R2_KEY_PREFIX,
+      scratchRootDir:
+        config.INFLOURA_R2_SCRATCH_DIR ?? path.join(resolvedMediaDir, '.tmp', 'r2_scratch'),
+      fetchFn: options?.r2FetchFn,
+    },
+  });
 
   const logSanitized = (level: 'info' | 'warn' | 'error', obj: unknown, msg: string) => {
     const sanitizedMsg = SecretSanitizer.sanitizeString(msg);
@@ -156,7 +188,7 @@ export async function createStandaloneWorker(
 
   const mediaMaintenance = new MediaMaintenanceService({
     draftsRepo: context.repositories.drafts,
-    assetStoreDir: path.resolve('./.infloura/assets/reels'),
+    assetStoreDir: mediaRuntime.managedMediaDir,
     activeDraftIds: () => new Set<string>(), // In standalone worker Topology B, renders originate on API host
     intervalMs: 86_400_000,
     safetyAgeMs: 300_000,
@@ -171,6 +203,25 @@ export async function createStandaloneWorker(
         logSanitized('error', obj, msg);
       },
     },
+  });
+
+  const videoEditingJobRepo = new SqliteVideoEditingJobRepository(dbInstance);
+  const videoEditingWorker = new VideoEditingWorker({
+    jobRepo: videoEditingJobRepo,
+    processor: mediaRuntime.renderProcessor,
+    enabled: config.VIDEO_EDITING_WORKER_ENABLED === true,
+    concurrencyLimit: 1,
+    shutdownTimeoutMs: config.VIDEO_WORKER_SHUTDOWN_TIMEOUT_MS,
+  });
+
+  const aiScenePlanningWorker = new AiScenePlanningWorker({
+    jobRepo: mediaRuntime.aiPlanningJobRepo,
+    engine: mediaRuntime.aiScenePlanningEngine,
+    workflowRepo: mediaRuntime.intelligentWorkflowRepo,
+    orchestrator: mediaRuntime.intelligentOrchestrator,
+    enabled: config.AI_SCENE_PLANNING_WORKER_ENABLED === true,
+    concurrencyLimit: 1,
+    shutdownTimeoutMs: config.WORKER_SHUTDOWN_TIMEOUT_MS,
   });
 
   let status: StandaloneWorkerStatus = 'CREATED';
@@ -222,6 +273,12 @@ export async function createStandaloneWorker(
           {},
           'MediaMaintenanceService disabled in standalone worker daemon (API host owns media reconciliation)'
         );
+      }
+      if (config.VIDEO_EDITING_WORKER_ENABLED) {
+        videoEditingWorker.start();
+      }
+      if (config.AI_SCENE_PLANNING_WORKER_ENABLED) {
+        aiScenePlanningWorker.start();
       }
       outboxWorker.markStarted();
       observerWorker.markStarted();
@@ -341,6 +398,8 @@ export async function createStandaloneWorker(
       // 1. Halt polling timers immediately
       outboxWorker.markStopped();
       observerWorker.markStopped();
+      videoEditingWorker.markStopped();
+      aiScenePlanningWorker.markStopped();
       if (outboxTimer) {
         clearInterval(outboxTimer);
         outboxTimer = null;
@@ -348,6 +407,11 @@ export async function createStandaloneWorker(
       if (observerTimer) {
         clearInterval(observerTimer);
         observerTimer = null;
+      }
+      try {
+        context.scheduler.stop();
+      } catch (err) {
+        logSanitized('error', { err }, 'Error during scheduler.stop');
       }
 
       // 2. Bounded execution drain (Fail-Closed contract)
@@ -380,8 +444,65 @@ export async function createStandaloneWorker(
         logSanitized('error', { err: drainFailure }, 'Error during outboxWorker.drain');
       }
 
-      // 3. Process lease handling:
-      // ONLY release lease if drain is verified clean AND no error occurred!
+      // 3. Stop Cycle Worker
+      try {
+        await context.cycleWorker.stop();
+      } catch (err) {
+        logSanitized('error', { err }, 'Error during cycleWorker.stop');
+      }
+
+      // 4. Stop Media Maintenance Service (cooperative cancellation)
+      if (config.WORKER_MEDIA_MAINTENANCE_ENABLED) {
+        try {
+          await mediaMaintenance.stop();
+        } catch (err) {
+          logSanitized('error', { err }, 'Error during mediaMaintenance.stop');
+        }
+      }
+
+      // 5. Stop Observer & Optional Video/AI Workers BEFORE process lease release / SQLite close
+      try {
+        const videoDrain = await videoEditingWorker.stop();
+        if (!videoDrain.drained) {
+          drainClean = false;
+          drainFailure ??= new WorkerDrainTimeoutError(
+            `VideoEditingWorker drain timed out after ${config.VIDEO_WORKER_SHUTDOWN_TIMEOUT_MS}ms with ${videoDrain.timedOutCount} active job(s).`,
+            config.VIDEO_WORKER_SHUTDOWN_TIMEOUT_MS,
+            []
+          );
+          logSanitized('warn', { timedOutCount: videoDrain.timedOutCount }, 'VideoEditingWorker drain timed out');
+        }
+      } catch (err: unknown) {
+        drainClean = false;
+        const wrapped = err instanceof Error ? err : new Error(String(err));
+        drainFailure ??= wrapped;
+        logSanitized('error', { err: wrapped }, 'Error during videoEditingWorker.stop');
+      }
+      try {
+        const aiDrain = await aiScenePlanningWorker.stop();
+        if (!aiDrain.drained) {
+          drainClean = false;
+          drainFailure ??= new WorkerDrainTimeoutError(
+            `AiScenePlanningWorker drain timed out after ${config.WORKER_SHUTDOWN_TIMEOUT_MS}ms with ${aiDrain.timedOutCount} active task(s).`,
+            config.WORKER_SHUTDOWN_TIMEOUT_MS,
+            []
+          );
+          logSanitized('warn', { timedOutCount: aiDrain.timedOutCount }, 'AiScenePlanningWorker drain timed out');
+        }
+      } catch (err: unknown) {
+        drainClean = false;
+        const wrapped = err instanceof Error ? err : new Error(String(err));
+        drainFailure ??= wrapped;
+        logSanitized('error', { err: wrapped }, 'Error during aiScenePlanningWorker.stop');
+      }
+      try {
+        await observerWorker.stop();
+      } catch (err) {
+        logSanitized('error', { err }, 'Error during observerWorker.stop');
+      }
+
+      // 6. Process lease handling:
+      // ONLY release lease if ALL workers drained cleanly AND no error occurred!
       if (drainClean && !drainFailure) {
         try {
           await processLeaseManager.release();
@@ -396,36 +517,6 @@ export async function createStandaloneWorker(
         );
       }
 
-      // 4. Stop Scheduler
-      try {
-        context.scheduler.stop();
-      } catch (err) {
-        logSanitized('error', { err }, 'Error during scheduler.stop');
-      }
-
-      // 5. Stop Cycle Worker
-      try {
-        await context.cycleWorker.stop();
-      } catch (err) {
-        logSanitized('error', { err }, 'Error during cycleWorker.stop');
-      }
-
-      // 6. Stop Media Maintenance Service (cooperative cancellation)
-      if (config.WORKER_MEDIA_MAINTENANCE_ENABLED) {
-        try {
-          await mediaMaintenance.stop();
-        } catch (err) {
-          logSanitized('error', { err }, 'Error during mediaMaintenance.stop');
-        }
-      }
-
-      // 7. Stop Observer Worker
-      try {
-        await observerWorker.stop();
-      } catch (err) {
-        logSanitized('error', { err }, 'Error during observerWorker.stop');
-      }
-
       // 8. Stop Heartbeat Service (emits SHUTTING_DOWN)
       try {
         await context.heartbeatService.stop();
@@ -438,6 +529,18 @@ export async function createStandaloneWorker(
       if (!isCallerSuppliedDb) {
         if (drainClean && !drainFailure) {
           if (dbInstance.sqlite.open) {
+            try {
+              const ckpt = checkpointDatabaseSafely(dbInstance.sqlite, { mode: 'TRUNCATE' });
+              if (ckpt.busy) {
+                logSanitized(
+                  'warn',
+                  { busyCount: ckpt.busyCount, logFrames: ckpt.logFrames },
+                  'SQLite shutdown WAL checkpoint reported busy readers/writers; proceeding cleanly to close'
+                );
+              }
+            } catch (err) {
+              logSanitized('error', { err }, 'Error during checkpointDatabaseSafely');
+            }
             try {
               dbInstance.close();
             } catch (err) {
@@ -474,9 +577,12 @@ export async function createStandaloneWorker(
   return {
     context,
     dbInstance,
+    mediaRuntime,
     outboxWorker,
     observerWorker,
     mediaMaintenance,
+    videoEditingWorker,
+    aiScenePlanningWorker,
     processLeaseManager,
     get status() {
       return status;

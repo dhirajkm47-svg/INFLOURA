@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { eq, desc, asc, and } from 'drizzle-orm';
+import { eq, desc, asc, and, sql } from 'drizzle-orm';
 import type {
   CycleEvent,
   CycleLock,
@@ -89,6 +89,17 @@ export class SqliteCycleRepository implements ICycleRepository {
     if (filter?.correlationId) {
       conditions.push(eq(schema.marketingCycles.correlationId, filter.correlationId));
     }
+    if (filter?.workspaceId !== undefined) {
+      if (filter.workspaceId === null) {
+        conditions.push(
+          sql`(json_extract(${schema.marketingCycles.metadata}, '$.workspaceId') IS NULL OR json_extract(${schema.marketingCycles.metadata}, '$.workspaceId') = '')`
+        );
+      } else {
+        conditions.push(
+          sql`json_extract(${schema.marketingCycles.metadata}, '$.workspaceId') = ${filter.workspaceId}`
+        );
+      }
+    }
 
     let query = this.db
       .select()
@@ -131,6 +142,34 @@ export class SqliteCycleRepository implements ICycleRepository {
 
     const updated = await this.getCycleById(id);
     return updated!;
+  }
+
+  public async compareAndSetCycleState(
+    id: string,
+    expectedState: CycleState,
+    newState: CycleState,
+    updates?: Partial<Omit<MarketingCycle, 'id' | 'createdAt'>>
+  ): Promise<MarketingCycle | null> {
+    const patch: Partial<typeof schema.marketingCycles.$inferInsert> = {
+      state: newState,
+      ...updates,
+    };
+
+    const result = await this.db
+      .update(schema.marketingCycles)
+      .set(patch)
+      .where(
+        and(
+          eq(schema.marketingCycles.id, id),
+          eq(schema.marketingCycles.state, expectedState)
+        )
+      );
+
+    if ((result.changes ?? 0) === 0) {
+      return null;
+    }
+
+    return this.getCycleById(id);
   }
 
   public async createStage(data: CreateStageData): Promise<CycleStage> {

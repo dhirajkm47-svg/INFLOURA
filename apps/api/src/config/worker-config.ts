@@ -12,6 +12,36 @@ export const WorkerConfigSchema = z.object({
   WORKER_CONCURRENCY_LIMIT: z.coerce.number().int().min(1).max(20).default(1),
   WORKER_LEASE_DURATION_MS: z.coerce.number().int().min(10000).max(3600000).default(300_000),
   WORKER_SHUTDOWN_TIMEOUT_MS: z.coerce.number().int().min(100).max(120000).default(10000),
+  VIDEO_WORKER_SHUTDOWN_TIMEOUT_MS: z.coerce.number().int().min(50).max(150000).default(65000),
+  WORKER_MEDIA_MAINTENANCE_ENABLED: z
+    .union([
+      z.boolean(),
+      z.string().transform((val, ctx) => {
+        const normalized = val.trim().toLowerCase();
+        if (normalized === 'true') return true;
+        if (normalized === 'false') return false;
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `Invalid boolean environment variable: "${val}". Expected "true" or "false".`,
+        });
+        return z.NEVER;
+      }),
+    ])
+    .default(false),
+  VIDEO_EDITING_WORKER_ENABLED: z
+    .union([z.boolean(), z.string()])
+    .transform((val) => val === true || val === 'true')
+    .default(false),
+  AI_SCENE_PLANNING_WORKER_ENABLED: z
+    .union([z.boolean(), z.string()])
+    .transform((val) => val === true || val === 'true')
+    .default(false),
+  BACKUP_SCHEDULER_ENABLED: z
+    .union([z.boolean(), z.string()])
+    .transform((val) => val === true || val === 'true')
+    .default(false),
+  INFLOURA_BACKUP_INTERVAL_MS: z.coerce.number().int().min(1000).max(604_800_000).default(86_400_000),
+  INFLOURA_BACKUP_RETENTION_COUNT: z.coerce.number().int().min(1).max(365).default(7),
   INSTAGRAM_EXECUTION_MODE: z.enum(['MOCK', 'CONTROLLED_INTEGRATION', 'LIVE']).default('MOCK'),
   INSTAGRAM_EXECUTION_ENABLED: z
     .union([z.boolean(), z.string()])
@@ -35,6 +65,20 @@ export function loadWorkerConfig(overrides?: Partial<WorkerConfig>): WorkerConfi
     WORKER_CONCURRENCY_LIMIT: overrides?.WORKER_CONCURRENCY_LIMIT ?? process.env.WORKER_CONCURRENCY_LIMIT,
     WORKER_LEASE_DURATION_MS: overrides?.WORKER_LEASE_DURATION_MS ?? process.env.WORKER_LEASE_DURATION_MS,
     WORKER_SHUTDOWN_TIMEOUT_MS: overrides?.WORKER_SHUTDOWN_TIMEOUT_MS ?? process.env.WORKER_SHUTDOWN_TIMEOUT_MS,
+    VIDEO_WORKER_SHUTDOWN_TIMEOUT_MS:
+      overrides?.VIDEO_WORKER_SHUTDOWN_TIMEOUT_MS ?? process.env.VIDEO_WORKER_SHUTDOWN_TIMEOUT_MS,
+    WORKER_MEDIA_MAINTENANCE_ENABLED:
+      overrides?.WORKER_MEDIA_MAINTENANCE_ENABLED ?? process.env.WORKER_MEDIA_MAINTENANCE_ENABLED,
+    VIDEO_EDITING_WORKER_ENABLED:
+      overrides?.VIDEO_EDITING_WORKER_ENABLED ?? process.env.VIDEO_EDITING_WORKER_ENABLED,
+    AI_SCENE_PLANNING_WORKER_ENABLED:
+      overrides?.AI_SCENE_PLANNING_WORKER_ENABLED ?? process.env.AI_SCENE_PLANNING_WORKER_ENABLED,
+    BACKUP_SCHEDULER_ENABLED:
+      overrides?.BACKUP_SCHEDULER_ENABLED ?? process.env.BACKUP_SCHEDULER_ENABLED ?? process.env.INFLOURA_BACKUP_SCHEDULER_ENABLED,
+    INFLOURA_BACKUP_INTERVAL_MS:
+      overrides?.INFLOURA_BACKUP_INTERVAL_MS ?? process.env.INFLOURA_BACKUP_INTERVAL_MS,
+    INFLOURA_BACKUP_RETENTION_COUNT:
+      overrides?.INFLOURA_BACKUP_RETENTION_COUNT ?? process.env.INFLOURA_BACKUP_RETENTION_COUNT,
     INSTAGRAM_EXECUTION_MODE: overrides?.INSTAGRAM_EXECUTION_MODE ?? process.env.INSTAGRAM_EXECUTION_MODE,
     INSTAGRAM_EXECUTION_ENABLED: overrides?.INSTAGRAM_EXECUTION_ENABLED ?? process.env.INSTAGRAM_EXECUTION_ENABLED,
     INFLOURA_INSTAFLOW_PROVIDER: overrides?.INFLOURA_INSTAFLOW_PROVIDER ?? process.env.INFLOURA_INSTAFLOW_PROVIDER,

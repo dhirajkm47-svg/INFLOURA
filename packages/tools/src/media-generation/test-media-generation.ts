@@ -60,7 +60,7 @@ export async function runMediaGenerationTests(): Promise<{
   totalTests: number;
 }> {
   let testsPassed = 0;
-  const totalTests = 86;
+  const totalTests = 87;
 
   const sampleScript = 'Are you still manually answering every single DM? Here is the fix.';
   const sampleBeats: ScriptBeatInput[] = [
@@ -3156,6 +3156,28 @@ export async function runMediaGenerationTests(): Promise<{
     }
   } else {
     throw new Error(`Test 86 Failed: Real-render smoke test failed: ${smokeResult.error}`);
+  }
+  testsPassed++;
+
+  // Test 87: M18A-R1 Filtergraph includes explicit millisecond-precision '-t' duration cap before output path
+  const fgBoundedArgs = buildReelFiltergraphArguments({
+    audioFilePath: '/tmp/audio.wav',
+    subtitleFilePath: 'subtitles.ass',
+    outputFilePath: '/tmp/output.mp4',
+    width: 1080,
+    height: 1920,
+    fps: 30,
+    durationSeconds: 1.525,
+    useRelativeSubtitlePath: true,
+  });
+  const tFlagIndex = fgBoundedArgs.indexOf('-t');
+  if (
+    tFlagIndex === -1 ||
+    fgBoundedArgs[tFlagIndex + 1] !== '1.525' ||
+    fgBoundedArgs[fgBoundedArgs.length - 1] !== '/tmp/output.mp4' ||
+    !fgBoundedArgs.includes('-shortest')
+  ) {
+    throw new Error(`Test 87 Failed: Expected explicit '-t 1.525' duration bound before output path, got: ${JSON.stringify(fgBoundedArgs)}`);
   }
   testsPassed++;
 

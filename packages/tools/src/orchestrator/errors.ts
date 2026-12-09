@@ -61,3 +61,10 @@ export class CorruptedStageCheckpointError extends OrchestratorDomainError {
     this.name = 'CorruptedStageCheckpointError';
   }
 }
+
+export class UnsupportedExecutionModeError extends OrchestratorDomainError {
+  constructor(message: string) {
+    super(message);
+    this.name = 'UnsupportedExecutionModeError';
+  }
+}

@@ -201,6 +201,52 @@ export function calculateInstaFlowRelevance(
 }
 
 /**
+ * 4b. Business-Agnostic Brand Relevance Scoring
+ * Evaluates token overlap between clustered trend signals and custom corePillars
+ * when targeting a brand other than InstaFlow.
+ */
+export function calculateBrandRelevance(
+  keywords: string[],
+  titleAndSummary: string,
+  corePillars: string[]
+): number {
+  const signalText = `${keywords.join(' ')} ${titleAndSummary}`.toLowerCase();
+  const signalTokens = new Set(
+    signalText
+      .replace(/[^\w\s-]/g, ' ')
+      .split(/\s+/)
+      .filter((t) => t.length >= 3)
+  );
+
+  const pillarTokens = Array.from(
+    new Set(
+      corePillars
+        .join(' ')
+        .toLowerCase()
+        .replace(/[^\w\s-]/g, ' ')
+        .split(/\s+/)
+        .filter((t) => t.length >= 3)
+    )
+  );
+
+  if (pillarTokens.length === 0) {
+    return 0.5;
+  }
+
+  let matchedCount = 0;
+  for (const token of pillarTokens) {
+    if (signalTokens.has(token)) {
+      matchedCount++;
+    }
+  }
+
+  const overlapRatio = matchedCount / Math.min(pillarTokens.length, 8);
+  // Provide baseline 0.35 for topical search results matching user query, scaled up to 0.95
+  const rawScore = Math.min(0.95, 0.35 + overlapRatio * 0.60);
+  return Number(rawScore.toFixed(3));
+}
+
+/**
  * 5. Composite Confidence Scoring
  * Bounded linear combination of Evidence, Diversity, Recency, and Relevance
  */

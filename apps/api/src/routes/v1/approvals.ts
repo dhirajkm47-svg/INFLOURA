@@ -5,13 +5,19 @@ import {
   ApprovalRequestSchema,
   ApprovalAuditEntrySchema,
   ReviewFeedbackCategorySchema,
+  computeCanonicalApprovalHash,
   createApiResponseSchema,
   type RenderedMediaAsset,
 } from '@infloura/schemas';
 import type { IApprovalRepository } from '@infloura/database';
-import { verifyPhysicalMediaAsset } from '@infloura/tools';
+import { verifyPhysicalMediaAsset, type ApplicationContext } from '@infloura/tools';
 import type { ApiRepositories } from '../../plugins/container.js';
-import { requireAuth, type IAuthenticator } from '../../security/index.js';
+import {
+  requireAuth,
+  ForbiddenWorkspaceAccessError,
+  type IAuthenticator,
+  type IWorkspaceAuthorizationService,
+} from '../../security/index.js';
 
 const ApprovalParamSchema = z.object({
   id: z.string().min(1),
@@ -40,10 +46,102 @@ const RequestRevisionBodySchema = z.object({
   feedbackCategory: ReviewFeedbackCategorySchema.optional(),
 });
 
+export interface ApprovalRoutesOptions {
+  workspaceAuthService?: IWorkspaceAuthorizationService | undefined;
+}
+
 export const approvalRoutes = (
-  repos: ApiRepositories,
-  authenticator: IAuthenticator
+  contextOrRepos: ApplicationContext | ApiRepositories,
+  authenticator: IAuthenticator,
+  options?: ApprovalRoutesOptions
 ): FastifyPluginAsync => {
+  const repos: ApiRepositories =
+    'repositories' in contextOrRepos ? contextOrRepos.repositories : contextOrRepos;
+  const orchestrator =
+    'orchestrator' in contextOrRepos ? contextOrRepos.orchestrator : undefined;
+
+  const verifyOptionalWorkspace = async (
+    request: any,
+    reply: any,
+    requiredRole: 'VIEWER' | 'OPERATOR' | 'OWNER'
+  ): Promise<boolean> => {
+    const rawWsHeader = request.headers['x-workspace-id'];
+    if (rawWsHeader === undefined) {
+      return true;
+    }
+    if (!options?.workspaceAuthService) {
+      reply.status(403).send({
+        success: false,
+        error: {
+          code: 'WORKSPACE_AUTHORIZATION_UNAVAILABLE',
+          message: 'Workspace authorization service is not configured; workspace-scoped access rejected.',
+        },
+        timestamp: new Date().toISOString(),
+      });
+      return false;
+    }
+    if (typeof rawWsHeader !== 'string' || rawWsHeader.trim().length === 0) {
+      reply.status(400).send({
+        success: false,
+        error: {
+          code: 'INVALID_WORKSPACE_HEADER',
+          message: 'x-workspace-id header must be a single non-empty workspace identifier.',
+        },
+        timestamp: new Date().toISOString(),
+      });
+      return false;
+    }
+    const wsId = rawWsHeader.trim();
+    try {
+      const membership = await options.workspaceAuthService.assertWorkspaceAccess(
+        request.identity!,
+        wsId,
+        requiredRole
+      );
+      request.workspaceContext = {
+        workspaceId: membership.workspaceId,
+        principalSubject: request.identity!.subject,
+        role: membership.role,
+      };
+      return true;
+    } catch (err: unknown) {
+      if (err instanceof ForbiddenWorkspaceAccessError) {
+        reply.status(403).send({
+          success: false,
+          error: {
+            code: 'FORBIDDEN_WORKSPACE_ACCESS',
+            message: err.message,
+          },
+          timestamp: new Date().toISOString(),
+        });
+        return false;
+      }
+      throw err;
+    }
+  };
+
+  const assertApprovalWorkspaceAccess = async (
+    draftId: string,
+    callerWs: string | null,
+    reply: any,
+    approvalId: string
+  ): Promise<{ allowed: true; linkedDraft: Awaited<ReturnType<typeof repos.drafts.getById>> } | { allowed: false }> => {
+    const linkedDraft = await repos.drafts.getById(draftId);
+    const draftWs = linkedDraft?.workspaceId ?? null;
+    if (draftWs !== callerWs) {
+      reply.status(403).send({
+        success: false,
+        error: {
+          code: 'FORBIDDEN_WORKSPACE_ACCESS',
+          message: `Approval request '${approvalId}' does not belong to authorized workspace scope.`,
+        },
+        timestamp: new Date().toISOString(),
+      });
+      return { allowed: false };
+    }
+    return { allowed: true, linkedDraft };
+  };
+
   return async (fastify) => {
     const app = fastify.withTypeProvider<ZodTypeProvider>();
 
@@ -52,19 +150,39 @@ export const approvalRoutes = (
       '/approvals',
       {
         preValidation: requireAuth(authenticator, ['approvals:read']),
+        preHandler: async (request, reply) => {
+          await verifyOptionalWorkspace(request, reply, 'VIEWER');
+        },
         schema: {
           querystring: ListApprovalsQuerySchema,
           response: {
             200: createApiResponseSchema(z.array(ApprovalRequestSchema)),
+            400: createApiResponseSchema(z.null()),
+            403: createApiResponseSchema(z.null()),
           },
         },
       },
-      async (request) => {
-        const items = await repos.approvals.list({
+      async (request, reply) => {
+        if (reply.sent) return;
+        const callerWs = request.workspaceContext?.workspaceId ?? null;
+        let items = await repos.approvals.list({
           status: request.query.status,
           limit: request.query.limit,
           offset: request.query.offset,
+          workspaceId: callerWs,
         });
+
+        // Defense-in-depth for non-SQLite mock repositories without SQL join support
+        if (repos.drafts && items.length > 0) {
+          const filtered = [];
+          for (const item of items) {
+            const draft = await repos.drafts.getById(item.draftId);
+            if ((draft?.workspaceId ?? null) === callerWs) {
+              filtered.push(item);
+            }
+          }
+          items = filtered;
+        }
 
         return {
           success: true,
@@ -79,15 +197,21 @@ export const approvalRoutes = (
       '/approvals/:id',
       {
         preValidation: requireAuth(authenticator, ['approvals:read']),
+        preHandler: async (request, reply) => {
+          await verifyOptionalWorkspace(request, reply, 'VIEWER');
+        },
         schema: {
           params: ApprovalParamSchema,
           response: {
             200: createApiResponseSchema(ApprovalRequestSchema),
+            400: createApiResponseSchema(z.null()),
+            403: createApiResponseSchema(z.null()),
             404: createApiResponseSchema(z.null()),
           },
         },
       },
       async (request, reply) => {
+        if (reply.sent) return;
         const item = await repos.approvals.getById(request.params.id);
 
         if (!item) {
@@ -100,6 +224,10 @@ export const approvalRoutes = (
             timestamp: new Date().toISOString(),
           });
         }
+
+        const callerWs = request.workspaceContext?.workspaceId ?? null;
+        const access = await assertApprovalWorkspaceAccess(item.draftId, callerWs, reply, item.id);
+        if (!access.allowed) return;
 
         return {
           success: true,
@@ -114,15 +242,21 @@ export const approvalRoutes = (
       '/approvals/:id/audit',
       {
         preValidation: requireAuth(authenticator, ['approvals:read']),
+        preHandler: async (request, reply) => {
+          await verifyOptionalWorkspace(request, reply, 'VIEWER');
+        },
         schema: {
           params: ApprovalParamSchema,
           response: {
             200: createApiResponseSchema(z.array(ApprovalAuditEntrySchema)),
+            400: createApiResponseSchema(z.null()),
+            403: createApiResponseSchema(z.null()),
             404: createApiResponseSchema(z.null()),
           },
         },
       },
       async (request, reply) => {
+        if (reply.sent) return;
         const approval = await repos.approvals.getById(request.params.id);
 
         if (!approval) {
@@ -135,6 +269,15 @@ export const approvalRoutes = (
             timestamp: new Date().toISOString(),
           });
         }
+
+        const callerWs = request.workspaceContext?.workspaceId ?? null;
+        const access = await assertApprovalWorkspaceAccess(
+          approval.draftId,
+          callerWs,
+          reply,
+          approval.id
+        );
+        if (!access.allowed) return;
 
         const history = await repos.approvals.getAuditHistory(request.params.id);
 
@@ -151,6 +294,9 @@ export const approvalRoutes = (
       '/approvals/:id/approve',
       {
         preValidation: requireAuth(authenticator, ['approvals:write']),
+        preHandler: async (request, reply) => {
+          await verifyOptionalWorkspace(request, reply, 'OPERATOR');
+        },
         schema: {
           params: ApprovalParamSchema,
           body: ApproveRequestBodySchema,
@@ -164,6 +310,7 @@ export const approvalRoutes = (
         },
       },
       async (request, reply) => {
+        if (reply.sent) return;
         const identity = request.identity!;
         const isAgent =
           identity.subject.toLowerCase().startsWith('agent:') || identity.metadata?.['actorType'] === 'AGENT';
@@ -191,12 +338,39 @@ export const approvalRoutes = (
           });
         }
 
+        const linkedDraft = await repos.drafts.getById(existing.draftId);
+        if (linkedDraft) {
+          const draftWs = linkedDraft.workspaceId ?? null;
+          const callerWs = request.workspaceContext?.workspaceId ?? null;
+          if (draftWs !== callerWs) {
+            return reply.status(403).send({
+              success: false,
+              error: {
+                code: 'FORBIDDEN_WORKSPACE_ACCESS',
+                message: `Approval request '${existing.id}' does not belong to authorized workspace scope.`,
+              },
+              timestamp: new Date().toISOString(),
+            });
+          }
+        }
+
         if (existing.status !== 'PENDING') {
           return reply.status(409).send({
             success: false,
             error: {
               code: 'INVALID_STATUS',
               message: `Cannot approve request in "${existing.status}" status (expected PENDING)`,
+            },
+            timestamp: new Date().toISOString(),
+          });
+        }
+
+        if (linkedDraft && (linkedDraft.status === 'REJECTED' || linkedDraft.status === 'CANCELLED' || linkedDraft.status === 'PUBLISHED')) {
+          return reply.status(409).send({
+            success: false,
+            error: {
+              code: 'INVALID_DRAFT_STATUS',
+              message: `Cannot approve request whose draft is in "${linkedDraft.status}" status.`,
             },
             timestamp: new Date().toISOString(),
           });
@@ -223,6 +397,58 @@ export const approvalRoutes = (
             },
             timestamp: new Date().toISOString(),
           });
+        }
+
+        if (linkedDraft) {
+          if (linkedDraft.payloadHash && linkedDraft.payloadHash !== existing.payloadHash) {
+            return reply.status(409).send({
+              success: false,
+              error: {
+                code: 'STALE_PAYLOAD_HASH',
+                message: 'Approval payloadHash is stale relative to the persisted content draft.',
+              },
+              timestamp: new Date().toISOString(),
+            });
+          }
+
+          const hasCanonicalPayload =
+            !linkedDraft.mediaAsset &&
+            /^[0-9a-f]{64}$/i.test(existing.payloadHash) &&
+            existing.payload?.['contentId'] === linkedDraft.id &&
+            typeof existing.payload?.['primaryBody'] === 'string';
+
+          if (hasCanonicalPayload) {
+            const rawVer = existing.payload?.['version'];
+            const version =
+              typeof rawVer === 'number' && Number.isInteger(rawVer) && rawVer > 0 ? rawVer : 1;
+            const keywordTrigger =
+              typeof existing.payload?.['keywordTrigger'] === 'string'
+                ? (existing.payload['keywordTrigger'] as string)
+                : undefined;
+
+            const recomputedHash = computeCanonicalApprovalHash({
+              contentId: linkedDraft.id,
+              version,
+              title: linkedDraft.title ?? '',
+              hookText: linkedDraft.hook.hookText,
+              primaryBody: linkedDraft.body,
+              caption: linkedDraft.caption ?? '',
+              callToActionText: linkedDraft.callToAction ?? '',
+              keywordTrigger,
+              structuredContent: linkedDraft.structuredContent ?? {},
+            });
+
+            if (recomputedHash !== existing.payloadHash) {
+              return reply.status(409).send({
+                success: false,
+                error: {
+                  code: 'STALE_PAYLOAD_HASH',
+                  message: 'Approval hash does not match current canonical digest of persisted draft.',
+                },
+                timestamp: new Date().toISOString(),
+              });
+            }
+          }
         }
 
         const mediaAsset = (existing.payload?.['mediaAsset'] || (existing.payload?.['structuredContent'] as any)?.mediaAsset) as
@@ -282,6 +508,10 @@ export const approvalRoutes = (
             },
           });
 
+          if (linkedDraft) {
+            await repos.drafts.updateStatus(linkedDraft.id, 'APPROVED');
+          }
+
           return res;
         });
 
@@ -296,15 +526,88 @@ export const approvalRoutes = (
           });
         }
 
-        // Resume any associated Marketing Cycle from WAITING_FOR_APPROVAL to RUNNING (Stage 8 EXECUTION)
+        // Aggregate campaign approval decisions and safely resume only when all required approvals pass
         if (repos.cycles) {
-          try {
-            const waitingCycles = await repos.cycles.listCycles({ state: 'WAITING_FOR_APPROVAL' });
-            for (const c of waitingCycles) {
-              if (c.approvalRequestIds && c.approvalRequestIds.includes(existing.id)) {
-                await repos.cycles.updateCycleState(c.id, 'RUNNING', {
-                  currentStage: 'EXECUTION',
-                });
+          const waitingCycles = await repos.cycles.listCycles({ state: 'WAITING_FOR_APPROVAL' });
+          for (const c of waitingCycles) {
+            if (!c.approvalRequestIds || !c.approvalRequestIds.includes(existing.id)) continue;
+
+            const allApprovals = repos.approvals.getByIds
+              ? await repos.approvals.getByIds(c.approvalRequestIds)
+              : (await Promise.all(c.approvalRequestIds.map((id) => repos.approvals.getById(id)))).filter(
+                  (a): a is NonNullable<typeof a> => a !== null
+                );
+
+            const total = c.approvalRequestIds.length;
+            const approvedCount = allApprovals.filter((a) => a.status === 'APPROVED').length;
+            const rejectedCount = allApprovals.filter((a) => a.status === 'REJECTED').length;
+            const pendingCount = allApprovals.filter(
+              (a) => a.status === 'PENDING' || a.status === 'REVISION_REQUESTED'
+            ).length;
+
+            await repos.cycles.recordEvent({
+              cycleId: c.id,
+              stageType: 'HUMAN_APPROVAL',
+              eventType: 'APPROVAL_DECISION_RECEIVED',
+              correlationId: c.correlationId,
+              actorType: 'HUMAN_OPERATOR',
+              actorId: identity.subject,
+              payload: {
+                approvalId: existing.id,
+                action: 'APPROVED',
+                approvedCount,
+                rejectedCount,
+                pendingCount,
+                totalApprovals: total,
+              },
+            });
+
+            if (rejectedCount > 0) {
+              if (pendingCount === 0 && repos.cycles.compareAndSetCycleState) {
+                const paused = await repos.cycles.compareAndSetCycleState(
+                  c.id,
+                  'WAITING_FOR_APPROVAL',
+                  'PAUSED',
+                  { pausedAt: new Date().toISOString() }
+                );
+                if (paused) {
+                  await repos.cycles.recordEvent({
+                    cycleId: c.id,
+                    stageType: 'HUMAN_APPROVAL',
+                    eventType: 'CYCLE_PAUSED',
+                    correlationId: c.correlationId,
+                    actorType: 'HUMAN_OPERATOR',
+                    actorId: identity.subject,
+                    payload: {
+                      reason: 'Campaign paused: one or more required drafts were rejected',
+                      approvedCount,
+                      rejectedCount,
+                    },
+                  });
+                }
+              }
+              continue;
+            }
+
+            if (pendingCount > 0 || approvedCount < total || allApprovals.length < total) {
+              continue;
+            }
+
+            const isDryRunCampaign = c.metadata?.['executionMode'] === 'DRY_RUN_EXPORT';
+
+            if (orchestrator && isDryRunCampaign) {
+              const claimed = repos.cycles.compareAndSetCycleState
+                ? await repos.cycles.compareAndSetCycleState(
+                    c.id,
+                    'WAITING_FOR_APPROVAL',
+                    'RUNNING',
+                    { currentStage: 'HUMAN_APPROVAL' }
+                  )
+                : await repos.cycles.updateCycleState(c.id, 'RUNNING', {
+                    currentStage: 'HUMAN_APPROVAL',
+                  });
+
+              if (claimed) {
                 await repos.cycles.recordEvent({
                   cycleId: c.id,
                   stageType: 'HUMAN_APPROVAL',
@@ -312,12 +615,49 @@ export const approvalRoutes = (
                   correlationId: c.correlationId,
                   actorType: 'HUMAN_OPERATOR',
                   actorId: identity.subject,
-                  payload: { approvalId: existing.id, action: 'APPROVED' },
+                  payload: {
+                    approvalId: existing.id,
+                    action: 'APPROVED',
+                    approvedCount,
+                    totalApprovals: total,
+                  },
+                });
+                await orchestrator.resumeCycle({
+                  cycleId: c.id,
+                  actorType: 'HUMAN_OPERATOR',
+                  actorId: identity.subject,
+                  reason: 'All campaign drafts approved; completing dry-run workflow',
+                });
+              }
+            } else {
+              const claimed = repos.cycles.compareAndSetCycleState
+                ? await repos.cycles.compareAndSetCycleState(
+                    c.id,
+                    'WAITING_FOR_APPROVAL',
+                    'RUNNING',
+                    { currentStage: 'EXECUTION' }
+                  )
+                : await repos.cycles.updateCycleState(c.id, 'RUNNING', {
+                    currentStage: 'EXECUTION',
+                  });
+
+              if (claimed) {
+                await repos.cycles.recordEvent({
+                  cycleId: c.id,
+                  stageType: 'HUMAN_APPROVAL',
+                  eventType: 'STAGE_COMPLETED',
+                  correlationId: c.correlationId,
+                  actorType: 'HUMAN_OPERATOR',
+                  actorId: identity.subject,
+                  payload: {
+                    approvalId: existing.id,
+                    action: 'APPROVED',
+                    approvedCount,
+                    totalApprovals: total,
+                  },
                 });
               }
             }
-          } catch {
-            // Non-blocking cycle update
           }
         }
 
@@ -334,6 +674,9 @@ export const approvalRoutes = (
       '/approvals/:id/reject',
       {
         preValidation: requireAuth(authenticator, ['approvals:write']),
+        preHandler: async (request, reply) => {
+          await verifyOptionalWorkspace(request, reply, 'OPERATOR');
+        },
         schema: {
           params: ApprovalParamSchema,
           body: RejectRequestBodySchema,
@@ -347,6 +690,7 @@ export const approvalRoutes = (
         },
       },
       async (request, reply) => {
+        if (reply.sent) return;
         const identity = request.identity!;
         const isAgent =
           identity.subject.toLowerCase().startsWith('agent:') || identity.metadata?.['actorType'] === 'AGENT';
@@ -374,6 +718,22 @@ export const approvalRoutes = (
           });
         }
 
+        const linkedDraft = await repos.drafts.getById(existing.draftId);
+        if (linkedDraft) {
+          const draftWs = linkedDraft.workspaceId ?? null;
+          const callerWs = request.workspaceContext?.workspaceId ?? null;
+          if (draftWs !== callerWs) {
+            return reply.status(403).send({
+              success: false,
+              error: {
+                code: 'FORBIDDEN_WORKSPACE_ACCESS',
+                message: `Approval request '${existing.id}' does not belong to authorized workspace scope.`,
+              },
+              timestamp: new Date().toISOString(),
+            });
+          }
+        }
+
         if (existing.status !== 'PENDING') {
           return reply.status(409).send({
             success: false,
@@ -391,6 +751,17 @@ export const approvalRoutes = (
             error: {
               code: 'HASH_MISMATCH',
               message: 'Expected payload hash does not match current request hash',
+            },
+            timestamp: new Date().toISOString(),
+          });
+        }
+
+        if (linkedDraft && linkedDraft.payloadHash && linkedDraft.payloadHash !== existing.payloadHash) {
+          return reply.status(409).send({
+            success: false,
+            error: {
+              code: 'STALE_PAYLOAD_HASH',
+              message: 'Approval payloadHash is stale relative to the persisted content draft.',
             },
             timestamp: new Date().toISOString(),
           });
@@ -425,6 +796,10 @@ export const approvalRoutes = (
             },
           });
 
+          if (linkedDraft) {
+            await repos.drafts.updateStatus(linkedDraft.id, 'REJECTED');
+          }
+
           return res;
         });
 
@@ -437,6 +812,72 @@ export const approvalRoutes = (
             },
             timestamp: new Date().toISOString(),
           });
+        }
+
+        if (repos.cycles) {
+          const waitingCycles = await repos.cycles.listCycles({ state: 'WAITING_FOR_APPROVAL' });
+          for (const c of waitingCycles) {
+            if (!c.approvalRequestIds || !c.approvalRequestIds.includes(existing.id)) continue;
+
+            const allApprovals = repos.approvals.getByIds
+              ? await repos.approvals.getByIds(c.approvalRequestIds)
+              : (await Promise.all(c.approvalRequestIds.map((id) => repos.approvals.getById(id)))).filter(
+                  (a): a is NonNullable<typeof a> => a !== null
+                );
+
+            const total = c.approvalRequestIds.length;
+            const approvedCount = allApprovals.filter((a) => a.status === 'APPROVED').length;
+            const rejectedCount = allApprovals.filter((a) => a.status === 'REJECTED').length;
+            const pendingCount = allApprovals.filter(
+              (a) => a.status === 'PENDING' || a.status === 'REVISION_REQUESTED'
+            ).length;
+
+            await repos.cycles.recordEvent({
+              cycleId: c.id,
+              stageType: 'HUMAN_APPROVAL',
+              eventType: 'APPROVAL_DECISION_RECEIVED',
+              correlationId: c.correlationId,
+              actorType: 'HUMAN_OPERATOR',
+              actorId: identity.subject,
+              payload: {
+                approvalId: existing.id,
+                action: 'REJECTED',
+                approvedCount,
+                rejectedCount,
+                pendingCount,
+                totalApprovals: total,
+              },
+            });
+
+            if (pendingCount === 0) {
+              const paused = repos.cycles.compareAndSetCycleState
+                ? await repos.cycles.compareAndSetCycleState(
+                    c.id,
+                    'WAITING_FOR_APPROVAL',
+                    'PAUSED',
+                    { pausedAt: now }
+                  )
+                : await repos.cycles.updateCycleState(c.id, 'PAUSED', {
+                    pausedAt: now,
+                  });
+
+              if (paused) {
+                await repos.cycles.recordEvent({
+                  cycleId: c.id,
+                  stageType: 'HUMAN_APPROVAL',
+                  eventType: 'CYCLE_PAUSED',
+                  correlationId: c.correlationId,
+                  actorType: 'HUMAN_OPERATOR',
+                  actorId: identity.subject,
+                  payload: {
+                    reason: 'Campaign paused: rejected draft requires edit and re-approval',
+                    approvedCount,
+                    rejectedCount,
+                  },
+                });
+              }
+            }
+          }
         }
 
         return {
@@ -452,6 +893,9 @@ export const approvalRoutes = (
       '/approvals/:id/request-revision',
       {
         preValidation: requireAuth(authenticator, ['approvals:write']),
+        preHandler: async (request, reply) => {
+          await verifyOptionalWorkspace(request, reply, 'OPERATOR');
+        },
         schema: {
           params: ApprovalParamSchema,
           body: RequestRevisionBodySchema,
@@ -465,6 +909,7 @@ export const approvalRoutes = (
         },
       },
       async (request, reply) => {
+        if (reply.sent) return;
         const identity = request.identity!;
         const isAgent =
           identity.subject.toLowerCase().startsWith('agent:') || identity.metadata?.['actorType'] === 'AGENT';
@@ -492,6 +937,16 @@ export const approvalRoutes = (
           });
         }
 
+        const callerWs = request.workspaceContext?.workspaceId ?? null;
+        const access = await assertApprovalWorkspaceAccess(
+          existing.draftId,
+          callerWs,
+          reply,
+          existing.id
+        );
+        if (!access.allowed) return;
+        const linkedDraft = access.linkedDraft;
+
         if (existing.status !== 'PENDING') {
           return reply.status(409).send({
             success: false,
@@ -509,6 +964,17 @@ export const approvalRoutes = (
             error: {
               code: 'HASH_MISMATCH',
               message: 'Expected payload hash does not match current request hash',
+            },
+            timestamp: new Date().toISOString(),
+          });
+        }
+
+        if (linkedDraft && linkedDraft.payloadHash && linkedDraft.payloadHash !== existing.payloadHash) {
+          return reply.status(409).send({
+            success: false,
+            error: {
+              code: 'STALE_PAYLOAD_HASH',
+              message: 'Approval payloadHash is stale relative to the persisted content draft.',
             },
             timestamp: new Date().toISOString(),
           });

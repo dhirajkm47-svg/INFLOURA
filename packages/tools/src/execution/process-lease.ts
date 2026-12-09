@@ -219,6 +219,20 @@ export class DatabaseProcessLeaseManager {
     return result.changes === 1;
   }
 
+  public isLeaseHeld(): boolean {
+    if (this.isFenced || this.isStopped || !this.sqlite?.open) {
+      return false;
+    }
+    const now = new Date().toISOString();
+    const row = this.sqlite
+      .prepare(
+        `SELECT 1 FROM worker_process_leases
+         WHERE role = ? AND owner_instance_id = ? AND lease_expires_at > ?`
+      )
+      .get(this.role, this.identity.instanceId, now);
+    return Boolean(row);
+  }
+
   public registerAbortController(jobId: string, controller: AbortController): void {
     this.abortControllers.set(jobId, controller);
   }

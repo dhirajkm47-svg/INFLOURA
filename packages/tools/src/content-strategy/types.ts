@@ -15,6 +15,7 @@ import {
   StrategyVariantSchema,
   StrategyScoreBreakdownSchema,
   CoreMessageSchema,
+  StrategyProvenanceSchema,
   ContentStrategySchema,
   ContentStrategyInputSchema,
   ContentStrategyResultSchema,
@@ -35,6 +36,7 @@ export type CtaStrategy = z.infer<typeof CtaStrategySchema>;
 export type StrategyVariant = z.infer<typeof StrategyVariantSchema>;
 export type StrategyScoreBreakdown = z.infer<typeof StrategyScoreBreakdownSchema>;
 export type CoreMessage = z.infer<typeof CoreMessageSchema>;
+export type StrategyProvenance = z.infer<typeof StrategyProvenanceSchema>;
 export type ContentStrategy = z.infer<typeof ContentStrategySchema>;
 export type ContentStrategyInput = z.input<typeof ContentStrategyInputSchema>;
 export type ContentStrategyResult = z.infer<typeof ContentStrategyResultSchema>;

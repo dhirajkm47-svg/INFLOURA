@@ -163,6 +163,7 @@ export interface ApplicationContext {
   contentStrategyEngine: ContentStrategyEngine;
   instaFlowClient: IInstaFlowClient;
   repositories: ApplicationRepositories;
+  db?: DatabaseInstance | undefined;
 }
 
 /**
@@ -341,5 +342,6 @@ export function createApplicationContext(options?: ApplicationContextOptions): A
     contentStrategyEngine,
     instaFlowClient,
     repositories,
+    ...(db ? { db } : {}),
   };
 }

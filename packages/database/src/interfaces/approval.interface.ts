@@ -9,6 +9,7 @@ import type {
 export interface ApprovalFilterOptions {
   status?: ApprovalStatus | undefined;
   draftId?: string | undefined;
+  workspaceId?: string | null | undefined;
   limit?: number | undefined;
   offset?: number | undefined;
 }
@@ -17,7 +18,17 @@ export interface IApprovalRepository {
   create(input: CreateApprovalRequestInput & { id?: string }): Promise<ApprovalRequest>;
   getById(id: string): Promise<ApprovalRequest | null>;
   getByDraftId(draftId: string): Promise<ApprovalRequest | null>;
+  getByIds?(ids: string[]): Promise<ApprovalRequest[]>;
+  getByDraftIds?(draftIds: string[]): Promise<ApprovalRequest[]>;
+  getAuditHistoryByApprovalIds?(approvalIds: string[]): Promise<ApprovalAuditEntry[]>;
   list(options?: ApprovalFilterOptions): Promise<ApprovalRequest[]>;
+  refreshPendingPayloadAndHash?(
+    id: string,
+    expectedStatus: ApprovalStatus,
+    expectedHash: string,
+    payload: Record<string, unknown>,
+    newHash: string
+  ): Promise<ApprovalRequest | null>;
   updateStatus(
     id: string,
     status: ApprovalStatus,
