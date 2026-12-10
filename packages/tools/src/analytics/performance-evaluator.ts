@@ -122,7 +122,7 @@ export class PerformanceEvaluator {
       performanceGrade,
       evidenceStrength,
       supportingObservationIds: matchedObs ? [matchedObs.id] : (validObs[0] ? [validObs[0].id] : ['obs_default_fallback']),
-    });
+    }, input.workerFencing, input.testHooks);
 
     return evaluation;
   }

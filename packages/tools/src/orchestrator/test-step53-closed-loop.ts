@@ -47,6 +47,15 @@ export async function runStep53ClosedLoopTests(): Promise<{ passed: number; tota
   const client = createDatabaseClient({ dbPath: ':memory:', wal: false });
   initializeSchema(client);
 
+  const nowLeaseIso = new Date().toISOString();
+  const futureLeaseIso = new Date(Date.now() + 3600_000).toISOString();
+  client.sqlite.prepare(`
+    INSERT INTO worker_process_leases (
+      role, owner_instance_id, process_id, hostname,
+      lease_epoch, lease_expires_at, created_at, updated_at
+    ) VALUES ('EXECUTION_WORKER', 'inst_orchestrator', 1, 'localhost', 1, ?, ?, ?)
+  `).run(futureLeaseIso, nowLeaseIso, nowLeaseIso);
+
   try {
     const cycleRepo = new SqliteCycleRepository(client.db);
     const outboxRepo = new SqliteOutboxRepository(client);
@@ -197,7 +206,7 @@ export async function runStep53ClosedLoopTests(): Promise<{ passed: number; tota
     });
 
     // Update cycle to Stage 9 with outboxMessageIds
-    await cycleRepo.updateCycleState(initialCycle.id, 'RUNNING', {
+    await cycleRepo.maintenanceUpdateCycleStateUnfenced!(initialCycle.id, 'RUNNING', {
       currentStage: 'MEASUREMENT',
       outboxMessageIds: [enqueueResult.actionId],
     });
@@ -307,7 +316,7 @@ export async function runStep53ClosedLoopTests(): Promise<{ passed: number; tota
     assert.strictEqual(obsTick.claimed, 1, 'Should claim IMMEDIATE_DEV (due immediately)');
     assert.strictEqual(obsTick.completed, 1);
 
-    await cycleRepo.updateCycleState(validCycle.id, 'RUNNING', {
+    await cycleRepo.maintenanceUpdateCycleStateUnfenced!(validCycle.id, 'RUNNING', {
       currentStage: 'MEASUREMENT',
       outboxMessageIds: [enqueue2.actionId],
       generatedContentDraftIds: ['draft_53_valid'],
@@ -327,7 +336,7 @@ export async function runStep53ClosedLoopTests(): Promise<{ passed: number; tota
     // -------------------------------------------------------------------------
     // Test 5: Post-cycle checkpoints (48H, 7D) persist independently after cycle completion
     // -------------------------------------------------------------------------
-    await cycleRepo.updateCycleState(validCycle.id, 'COMPLETED', {
+    await cycleRepo.maintenanceUpdateCycleStateUnfenced!(validCycle.id, 'COMPLETED', {
       completedAt: new Date().toISOString(),
     });
 
@@ -476,24 +485,9 @@ export async function runStep53ClosedLoopTests(): Promise<{ passed: number; tota
 
     // Simulate crash: outbox event reaches SENT with valid receipt, but schedules were not created
     const executedAt7 = new Date().toISOString();
-    await outboxRepo.updateEvent(enq7.actionId, {
-      status: 'SENT',
-      nextAttemptAt: null,
-      errorLog: null,
-      payload: {
-        actionId: enq7.actionId,
-        idempotencyKey: `idem_act_${enq7.actionId}`,
-        correlationId: 'corr_cycle_53_f1',
-        channel: 'INSTAGRAM',
-        cycleId: cycle7.id,
-        actionType: 'PUBLISH_SOCIAL_POST',
-        content: content7,
-        lease: null,
-        safeMetadata: {
-          externalReferenceId: 'ig_media_f1_rec',
-          executedAt: executedAt7,
-        },
-      } as any,
+    await outboxRepo.markSent(enq7.actionId, {
+      externalReferenceId: 'ig_media_f1_rec',
+      executedAt: executedAt7,
     });
 
     // Verify 0 schedules exist initially
@@ -548,24 +542,9 @@ export async function runStep53ClosedLoopTests(): Promise<{ passed: number; tota
       cycleId: cycle7b.id,
     });
 
-    await outboxRepo.updateEvent(enq7b.actionId, {
-      status: 'SENT',
-      nextAttemptAt: null,
-      errorLog: null,
-      payload: {
-        actionId: enq7b.actionId,
-        idempotencyKey: `idem_act_${enq7b.actionId}`,
-        correlationId: 'corr_cycle_53_f1_b',
-        channel: 'INSTAGRAM',
-        cycleId: cycle7b.id,
-        actionType: 'PUBLISH_SOCIAL_POST',
-        content: content7b,
-        lease: null,
-        safeMetadata: {
-          externalReferenceId: 'ig_media_f1_stage9',
-          executedAt: new Date().toISOString(),
-        },
-      } as any,
+    await outboxRepo.markSent(enq7b.actionId, {
+      externalReferenceId: 'ig_media_f1_stage9',
+      executedAt: new Date().toISOString(),
     });
 
     const stage7b = await cycleRepo.createStage({
@@ -576,7 +555,7 @@ export async function runStep53ClosedLoopTests(): Promise<{ passed: number; tota
       idempotencyKey: `stg_${cycle7b.id}_MEASUREMENT`,
     });
 
-    await cycleRepo.updateCycleState(cycle7b.id, 'RUNNING', {
+    await cycleRepo.maintenanceUpdateCycleStateUnfenced!(cycle7b.id, 'RUNNING', {
       currentStage: 'MEASUREMENT',
       outboxMessageIds: [enq7b.actionId],
     });
@@ -630,7 +609,7 @@ export async function runStep53ClosedLoopTests(): Promise<{ passed: number; tota
       idempotencyKey: `stg_${cycle7c.id}_MEASUREMENT`,
     });
 
-    await cycleRepo.updateCycleState(cycle7c.id, 'RUNNING', {
+    await cycleRepo.maintenanceUpdateCycleStateUnfenced!(cycle7c.id, 'RUNNING', {
       currentStage: 'MEASUREMENT',
       outboxMessageIds: [enq7c.id],
     });
@@ -662,7 +641,7 @@ export async function runStep53ClosedLoopTests(): Promise<{ passed: number; tota
       idempotencyKey: `stg_${cycle8.id}_MEASUREMENT`,
     });
 
-    await cycleRepo.updateCycleState(cycle8.id, 'RUNNING', {
+    await cycleRepo.maintenanceUpdateCycleStateUnfenced!(cycle8.id, 'RUNNING', {
       currentStage: 'MEASUREMENT',
       outboxMessageIds: [enq7b.actionId],
     });
@@ -674,7 +653,7 @@ export async function runStep53ClosedLoopTests(): Promise<{ passed: number; tota
     );
 
     // 8b: Valid 48H gating override
-    await cycleRepo.updateCycleState(cycle8.id, 'RUNNING', { metadata: { checkpointWindow: '48H' } });
+    await cycleRepo.maintenanceUpdateCycleStateUnfenced!(cycle8.id, 'RUNNING', { metadata: { checkpointWindow: '48H' } });
     const cycleRecord8_48H = (await cycleRepo.getCycleById(cycle8.id))!;
 
     // Find 24H and IMMEDIATE_DEV schedules for enq7b and mark them COMPLETED, but 48H is SCHEDULED
@@ -779,7 +758,7 @@ export async function runStep53ClosedLoopTests(): Promise<{ passed: number; tota
       cycleId: cycle9.id,
     });
 
-    await cycleRepo.updateCycleState(cycle9.id, 'WAITING_FOR_DEPENDENCY', {
+    await cycleRepo.maintenanceUpdateCycleStateUnfenced!(cycle9.id, 'WAITING_FOR_DEPENDENCY', {
       outboxMessageIds: [enq9.actionId],
     });
 
@@ -792,7 +771,11 @@ export async function runStep53ClosedLoopTests(): Promise<{ passed: number; tota
     });
 
     // Simulate active scope lock held by this in-flight cycle
-    const lockAcquiredInitial = await cycleRepo.acquireLock(lockKey9, cycle9.idempotencyKey, 300000);
+    const lockAcquiredInitial = await cycleRepo.acquireLock(lockKey9, cycle9.id, 300000, {
+      instanceId: 'inst_orchestrator',
+      processEpoch: 1,
+      daemonRole: 'EXECUTION_WORKER',
+    });
     assert.strictEqual(lockAcquiredInitial, true, 'Initial scope lock acquired for cycle9');
 
     // Resume cycle into Stage 9: outbox event is PENDING, so it will transition to WAITING_FOR_DEPENDENCY
@@ -885,7 +868,7 @@ export async function runStep53ClosedLoopTests(): Promise<{ passed: number; tota
       );
 
       // 10b: Stage 9 strictly rejects IMMEDIATE_DEV override in production
-      await cycleRepo.updateCycleState(cycle10.id, 'RUNNING', { metadata: { checkpointWindow: 'IMMEDIATE_DEV' } });
+      await cycleRepo.maintenanceUpdateCycleStateUnfenced!(cycle10.id, 'RUNNING', { metadata: { checkpointWindow: 'IMMEDIATE_DEV' } });
       const stage10 = await cycleRepo.createStage({
         cycleId: cycle10.id,
         stageType: 'MEASUREMENT',
@@ -894,7 +877,7 @@ export async function runStep53ClosedLoopTests(): Promise<{ passed: number; tota
         idempotencyKey: `stg_${cycle10.id}_MEASUREMENT`,
       });
 
-      await cycleRepo.updateCycleState(cycle10.id, 'RUNNING', {
+      await cycleRepo.maintenanceUpdateCycleStateUnfenced!(cycle10.id, 'RUNNING', {
         currentStage: 'MEASUREMENT',
         outboxMessageIds: [enq10.actionId],
       });

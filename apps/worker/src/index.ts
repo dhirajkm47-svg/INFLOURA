@@ -1,13 +1,22 @@
+import crypto from 'node:crypto';
 import path from 'node:path';
 import {
   createDatabaseClient,
   initializeSchema,
   checkpointDatabaseSafely,
   SqliteVideoEditingJobRepository,
+  SqliteCredentialVaultRepository,
   type DatabaseInstance,
 } from '@infloura/database';
+import type { SocialPlatform } from '@infloura/schemas';
 import {
   createApplicationContext,
+  Aes256GcmVault,
+  CredentialRefreshLeaseManager,
+  CredentialRefreshWorker,
+  CredentialRevocationWorker,
+  createOAuthPlatformClient,
+  loadOAuthProviderConfig,
   ExecutionWorker,
   TelemetryObserverWorker,
   MockTelemetryObserverProvider,
@@ -22,6 +31,7 @@ import {
   AiScenePlanningWorker,
   type MediaRuntimeCore,
   type ApplicationContext,
+  type IOAuthPlatformClient,
 } from '@infloura/tools';
 import { SecretSanitizer } from '@infloura/shared';
 import { loadWorkerConfig, type WorkerConfig } from './config.js';
@@ -45,6 +55,11 @@ export interface StandaloneWorkerOptions {
     warn?: (obj: unknown, msg: string) => void;
     error?: (obj: unknown, msg: string) => void;
   } | undefined;
+  socialLifecycleOptions?: {
+    vault?: Aes256GcmVault | undefined;
+    platformClientResolver?: ((provider: SocialPlatform) => IOAuthPlatformClient) | undefined;
+    fetchImpl?: typeof fetch | undefined;
+  } | undefined;
 }
 
 export interface StandaloneWorkerInstance {
@@ -53,6 +68,8 @@ export interface StandaloneWorkerInstance {
   readonly mediaRuntime: MediaRuntimeCore;
   readonly outboxWorker: ExecutionWorker;
   readonly observerWorker: TelemetryObserverWorker;
+  readonly socialRefreshWorker: CredentialRefreshWorker;
+  readonly socialRevocationWorker: CredentialRevocationWorker;
   readonly mediaMaintenance: MediaMaintenanceService;
   readonly videoEditingWorker: VideoEditingWorker;
   readonly aiScenePlanningWorker: AiScenePlanningWorker;
@@ -149,14 +166,19 @@ export async function createStandaloneWorker(
     role: 'EXECUTION_WORKER',
     leaseDurationMs: config.WORKER_LEASE_DURATION_MS,
     onFenced: () => {
-      logSanitized('warn', {}, 'EXECUTION_WORKER process lease fenced. Halting background outbox worker.');
+      logSanitized('warn', {}, 'EXECUTION_WORKER process lease fenced. Halting background workers.');
       outboxWorker.markStopped();
+      socialRefreshWorker.markStopped();
+      socialRevocationWorker.markStopped();
       if (outboxTimer) {
         clearInterval(outboxTimer);
         outboxTimer = null;
       }
     },
   });
+
+  context.cycleWorker.setProcessLeaseManager(processLeaseManager);
+  context.orchestrator.setProcessLeaseManager(processLeaseManager);
 
   const outboxWorker = new ExecutionWorker(
     context.repositories.outbox,
@@ -182,6 +204,88 @@ export async function createStandaloneWorker(
       leaseDurationMs: config.WORKER_LEASE_DURATION_MS,
     }
   );
+
+  // Social Credential Lifecycle Daemons (Step 5D Phase 4, Lazy Parity Guard)
+  const effectiveIsProduction =
+    config.NODE_ENV === 'production' || process.env['NODE_ENV'] === 'production';
+  const credentialVaultRepo = new SqliteCredentialVaultRepository(dbInstance);
+  let cachedSocialVault: Aes256GcmVault | null =
+    !effectiveIsProduction && options?.socialLifecycleOptions?.vault
+      ? options.socialLifecycleOptions.vault
+      : null;
+
+  const resolveSocialVault = (): Aes256GcmVault => {
+    if (cachedSocialVault) return cachedSocialVault;
+    const primaryKey =
+      process.env['INFLOURA_CREDENTIAL_VAULT_KEY'] ||
+      process.env['INFLOURA_ENCRYPTION_KEY'] ||
+      (!effectiveIsProduction ? crypto.randomBytes(32) : undefined);
+    cachedSocialVault = new Aes256GcmVault({
+      primaryKey,
+      keyVersion: 1,
+      nodeEnv: effectiveIsProduction ? 'production' : config.NODE_ENV,
+    });
+    return cachedSocialVault;
+  };
+
+  const cachedPlatformClients = new Map<SocialPlatform, IOAuthPlatformClient>();
+  const resolveSocialPlatformClient = (provider: SocialPlatform): IOAuthPlatformClient => {
+    if (!effectiveIsProduction && options?.socialLifecycleOptions?.platformClientResolver) {
+      return options.socialLifecycleOptions.platformClientResolver(provider);
+    }
+    const cached = cachedPlatformClients.get(provider);
+    if (cached) return cached;
+    const envConfig = loadOAuthProviderConfig(process.env);
+    const client = createOAuthPlatformClient(provider, {
+      config: {
+        ...envConfig,
+        nodeEnv: effectiveIsProduction ? 'production' : config.NODE_ENV,
+        timeoutMs: config.SOCIAL_OAUTH_TIMEOUT_MS,
+        allowMockOAuthInProd: false,
+      },
+      fetchImpl: !effectiveIsProduction ? options?.socialLifecycleOptions?.fetchImpl : undefined,
+    });
+    cachedPlatformClients.set(provider, client);
+    return client;
+  };
+
+  const socialRefreshLeaseManager = new CredentialRefreshLeaseManager({
+    credentialVaultRepo,
+    vaultProvider: resolveSocialVault,
+    platformClientResolver: resolveSocialPlatformClient,
+    refreshLeaseDurationMs: config.SOCIAL_REFRESH_LEASE_DURATION_MS,
+    logger: {
+      info: (obj: unknown, msg: string) => logSanitized('info', obj, msg),
+      warn: (obj: unknown, msg: string) => logSanitized('warn', obj, msg),
+      error: (obj: unknown, msg: string) => logSanitized('error', obj, msg),
+    },
+  });
+
+  const socialRefreshWorker = new CredentialRefreshWorker({
+    credentialVaultRepo,
+    leaseManager: socialRefreshLeaseManager,
+    pollIntervalMs: config.SOCIAL_LIFECYCLE_POLL_INTERVAL_MS,
+    refreshWindowMs: config.SOCIAL_REFRESH_WINDOW_MS,
+    logger: {
+      info: (obj: unknown, msg: string) => logSanitized('info', obj, msg),
+      warn: (obj: unknown, msg: string) => logSanitized('warn', obj, msg),
+      error: (obj: unknown, msg: string) => logSanitized('error', obj, msg),
+    },
+  });
+
+  const socialRevocationWorker = new CredentialRevocationWorker({
+    credentialVaultRepo,
+    vaultProvider: resolveSocialVault,
+    platformClientResolver: resolveSocialPlatformClient,
+    pollIntervalMs: config.SOCIAL_LIFECYCLE_POLL_INTERVAL_MS,
+    leaseDurationMs: config.SOCIAL_REFRESH_LEASE_DURATION_MS,
+    maxAttempts: config.SOCIAL_REVOCATION_MAX_ATTEMPTS,
+    logger: {
+      info: (obj: unknown, msg: string) => logSanitized('info', obj, msg),
+      warn: (obj: unknown, msg: string) => logSanitized('warn', obj, msg),
+      error: (obj: unknown, msg: string) => logSanitized('error', obj, msg),
+    },
+  });
 
   let lastMediaMaintenanceAt: string | null = null;
   let lastMediaMaintenanceError: string | null = null;
@@ -248,6 +352,18 @@ export async function createStandaloneWorker(
         getLastActivityAt: () => observerWorker.getLastPollAt(),
       });
 
+      context.heartbeatService.registerComponent('socialRefreshWorker', {
+        name: 'socialRefreshWorker',
+        isHealthy: () => !socialRefreshWorker.isStalled(),
+        getLastActivityAt: () => socialRefreshWorker.getLastPollAt(),
+      });
+
+      context.heartbeatService.registerComponent('socialRevocationWorker', {
+        name: 'socialRevocationWorker',
+        isHealthy: () => !socialRevocationWorker.isStalled(),
+        getLastActivityAt: () => socialRevocationWorker.getLastPollAt(),
+      });
+
       context.heartbeatService.registerComponent('mediaMaintenance', {
         name: 'mediaMaintenance',
         isHealthy: () => lastMediaMaintenanceError === null,
@@ -282,6 +398,8 @@ export async function createStandaloneWorker(
       }
       outboxWorker.markStarted();
       observerWorker.markStarted();
+      socialRefreshWorker.start();
+      socialRevocationWorker.start();
 
       // 4. Start polling timers
       outboxTimer = setInterval(() => {
@@ -316,6 +434,8 @@ export async function createStandaloneWorker(
       }
       outboxWorker.markStopped();
       observerWorker.markStopped();
+      socialRefreshWorker.markStopped();
+      socialRevocationWorker.markStopped();
 
       const rollbackErrors: unknown[] = [];
 
@@ -395,11 +515,13 @@ export async function createStandaloneWorker(
 
     const performShutdown = async (): Promise<void> => {
       logSanitized('info', { signal }, 'Initiating coordinated shutdown of standalone worker daemon');
-      // 1. Halt polling timers immediately
+      // 1. Halt polling timers & signal cooperative abort immediately
       outboxWorker.markStopped();
       observerWorker.markStopped();
       videoEditingWorker.markStopped();
       aiScenePlanningWorker.markStopped();
+      socialRefreshWorker.markStopped();
+      socialRevocationWorker.markStopped();
       if (outboxTimer) {
         clearInterval(outboxTimer);
         outboxTimer = null;
@@ -414,34 +536,72 @@ export async function createStandaloneWorker(
         logSanitized('error', { err }, 'Error during scheduler.stop');
       }
 
-      // 2. Bounded execution drain (Fail-Closed contract)
+      // 2. Bounded execution & social lifecycle drain (Fail-Closed contract)
       let drainClean = false;
       let drainFailure: Error | null = null;
 
       try {
-        const drainResult = await outboxWorker.drain(config.WORKER_SHUTDOWN_TIMEOUT_MS);
-        if (drainResult.drained) {
-          drainClean = true;
-        } else {
+        const timeoutMs = config.WORKER_SHUTDOWN_TIMEOUT_MS;
+        const [outboxRes, refreshRes, revocationRes] = await Promise.allSettled([
+          outboxWorker.drain(timeoutMs),
+          socialRefreshWorker.drain(timeoutMs),
+          socialRevocationWorker.drain(timeoutMs),
+        ]);
+
+        const timedOutIds: string[] = [];
+        let firstRejection: Error | null = null;
+
+        if (outboxRes.status === 'rejected') {
+          firstRejection =
+            outboxRes.reason instanceof Error
+              ? outboxRes.reason
+              : new Error(String(outboxRes.reason));
+        } else if (!outboxRes.value.drained) {
+          timedOutIds.push(...outboxRes.value.activeJobIds);
+        }
+
+        if (refreshRes.status === 'rejected') {
+          firstRejection ??=
+            refreshRes.reason instanceof Error
+              ? refreshRes.reason
+              : new Error(String(refreshRes.reason));
+        } else if (!refreshRes.value.drained) {
+          timedOutIds.push(...refreshRes.value.activeCredentialIds);
+        }
+
+        if (revocationRes.status === 'rejected') {
+          firstRejection ??=
+            revocationRes.reason instanceof Error
+              ? revocationRes.reason
+              : new Error(String(revocationRes.reason));
+        } else if (!revocationRes.value.drained) {
+          timedOutIds.push(...revocationRes.value.activeCredentialIds);
+        }
+
+        if (firstRejection) {
+          drainFailure = firstRejection;
+        } else if (timedOutIds.length > 0) {
           drainFailure = new WorkerDrainTimeoutError(
-            `OutboxWorker drain timed out after ${config.WORKER_SHUTDOWN_TIMEOUT_MS}ms with ${drainResult.timedOutCount} active jobs in flight.`,
-            config.WORKER_SHUTDOWN_TIMEOUT_MS,
-            drainResult.activeJobIds
+            `Worker drain timed out after ${timeoutMs}ms with ${timedOutIds.length} active jobs/credentials in flight.`,
+            timeoutMs,
+            timedOutIds
           );
           logSanitized(
             'warn',
             {
-              timeoutMs: config.WORKER_SHUTDOWN_TIMEOUT_MS,
-              timedOutCount: drainResult.timedOutCount,
-              activeJobIds: drainResult.activeJobIds,
+              timeoutMs,
+              timedOutCount: timedOutIds.length,
+              activeIds: timedOutIds,
             },
-            'ExecutionWorker drain timed out with active jobs still in flight'
+            'Background worker drain timed out with active jobs or social credential tasks still in flight'
           );
+        } else {
+          drainClean = true;
         }
       } catch (err: unknown) {
         drainClean = false;
         drainFailure = err instanceof Error ? err : new Error(String(err));
-        logSanitized('error', { err: drainFailure }, 'Error during outboxWorker.drain');
+        logSanitized('error', { err: drainFailure }, 'Error during worker drain');
       }
 
       // 3. Stop Cycle Worker
@@ -580,6 +740,8 @@ export async function createStandaloneWorker(
     mediaRuntime,
     outboxWorker,
     observerWorker,
+    socialRefreshWorker,
+    socialRevocationWorker,
     mediaMaintenance,
     videoEditingWorker,
     aiScenePlanningWorker,

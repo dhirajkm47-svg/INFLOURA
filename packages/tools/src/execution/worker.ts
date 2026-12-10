@@ -8,6 +8,10 @@ import type {
   TelemetryObservationSchedule,
   IApprovalRepository,
 } from '@infloura/database';
+import {
+  OutboxLateSuccessSupersededError,
+  OutboxClaimFencedError,
+} from '@infloura/database';
 import { computeCanonicalApprovalHash } from '../approval/hasher.js';
 import type {
   ExecutableActionPayload,
@@ -36,13 +40,54 @@ export interface ExecutionWorkerOptions {
 }
 
 /**
- * Redacts potential sensitive credentials, bearer tokens, or API keys from error logs and metadata
+ * Redacts potential sensitive credentials, bearer tokens, or API keys from error logs and metadata.
+ * Also redacts active claim-token literals when provided.
  */
-export function sanitizeLogOutput(text: string): string {
+export function sanitizeLogOutput(text: string, activeClaimToken?: string | null | undefined): string {
   if (!text) return text;
-  return text
+  let sanitized = text
     .replace(/bearer\s+[a-zA-Z0-9_\-\.]{8,}/gi, 'Bearer [REDACTED]')
-    .replace(/(api_key|apikey|secret|password|token)\s*[:=]\s*["']?[a-zA-Z0-9_\-\.]{8,}["']?/gi, '$1=[REDACTED]');
+    .replace(/(api_key|apikey|secret|password|token)\s*[:=]\s*["']?[a-zA-Z0-9_\-\.]{8,}["']?/gi, '$1=[REDACTED]')
+    .replace(/(claimToken|claim_token)\s*[:=]\s*["']?[a-zA-Z0-9_\-\.]{8,}["']?/gi, '$1=[REDACTED]');
+  if (activeClaimToken && typeof activeClaimToken === 'string' && activeClaimToken.trim() !== '') {
+    sanitized = sanitized.replaceAll(activeClaimToken, '[REDACTED_CLAIM_TOKEN]');
+  }
+  return sanitized;
+}
+
+/**
+ * Recursively sanitizes metadata by stripping claimToken / claim_token keys from nested objects and arrays,
+ * and redacting any occurrence of active or known claim tokens within string values.
+ */
+export function sanitizeMetadata(
+  metadata: unknown,
+  activeClaimToken?: string | null | undefined
+): any {
+  if (metadata === null || metadata === undefined) {
+    return metadata;
+  }
+  if (typeof metadata === 'string') {
+    let sanitized = sanitizeLogOutput(metadata);
+    if (activeClaimToken && activeClaimToken.trim() !== '') {
+      sanitized = sanitized.replaceAll(activeClaimToken, '[REDACTED_CLAIM_TOKEN]');
+    }
+    return sanitized;
+  }
+  if (Array.isArray(metadata)) {
+    return metadata.map((item) => sanitizeMetadata(item, activeClaimToken));
+  }
+  if (typeof metadata === 'object') {
+    const cleaned: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(metadata as Record<string, unknown>)) {
+      const lowerKey = key.toLowerCase();
+      if (lowerKey === 'claimtoken' || lowerKey === 'claim_token') {
+        continue; // Strip claimToken / claim_token keys entirely
+      }
+      cleaned[key] = sanitizeMetadata(value, activeClaimToken);
+    }
+    return cleaned;
+  }
+  return metadata;
 }
 
 export class ExecutionWorker {
@@ -158,6 +203,14 @@ export class ExecutionWorker {
   }
 
   /**
+   * Resolves the bound owner instance ID for this worker, deriving from the active process lease manager if present,
+   * or defaulting to the worker ID.
+   */
+  public resolveBoundOwnerInstanceId(): string {
+    return this.processLeaseManager?.instanceId ?? this.workerId;
+  }
+
+  /**
    * Atomically searches for an eligible pending/retryable execution job and establishes a worker lease.
    */
   public async claimEligibleJob(): Promise<InstaFlowOutboxEvent | null> {
@@ -173,6 +226,7 @@ export class ExecutionWorker {
     const claimed = await this.outboxRepo.claimEligibleEvents({
       batchSize: 1,
       workerId: this.workerId,
+      ownerInstanceId: this.resolveBoundOwnerInstanceId(),
       leaseDurationMs: this.leaseDurationMs,
       maxRetries: this.maxAttempts,
     });
@@ -206,6 +260,25 @@ export class ExecutionWorker {
   }
 
   private async executeJobInternal(job: InstaFlowOutboxEvent): Promise<NormalizedExecutionResult> {
+    const boundOwner = this.resolveBoundOwnerInstanceId();
+
+    // Stage 0: Strict Pre-Execution Claim Identity & Ownership Verification
+    if (
+      !job.claimToken ||
+      typeof job.claimToken !== 'string' ||
+      job.claimToken.trim() === '' ||
+      !Number.isSafeInteger(job.claimEpoch) ||
+      job.claimEpoch! < 1 ||
+      !job.ownerInstanceId ||
+      typeof job.ownerInstanceId !== 'string' ||
+      job.ownerInstanceId.trim() === '' ||
+      job.ownerInstanceId !== boundOwner
+    ) {
+      throw new OutboxClaimFencedError(
+        `Cannot execute job "${job.id}": missing or invalid claim identity (claimToken, valid safe integer claimEpoch >= 1, or ownerInstanceId mismatch). Execution aborted before adapter dispatch.`
+      );
+    }
+
     const payload = job.payload as unknown as ExecutableActionPayload;
 
     // 1. Verify lease ownership
@@ -518,8 +591,11 @@ export class ExecutionWorker {
 
     const inscribeResult = await this.outboxRepo.inscribeDispatchState({
       jobId: job.id,
+      claimToken: job.claimToken,
+      expectedClaimEpoch: job.claimEpoch!,
       workerId: this.workerId,
-      processInstanceId: this.processLeaseManager?.instanceId || 'unconfigured',
+      ownerInstanceId: job.ownerInstanceId,
+      processInstanceId: this.processLeaseManager?.instanceId ?? 'unconfigured',
       dispatchState,
       expectedApprovalId: payload.approvalId,
       expectedDraftId: payload.contentId,
@@ -591,18 +667,14 @@ export class ExecutionWorker {
     if (adapterResult.success) {
       const externalReferenceId = adapterResult.externalReferenceId;
       if (!externalReferenceId) {
-        payload.lease = null;
         const errMessage = 'INVALID_PUBLICATION_RECEIPT: Missing externalReferenceId on successful execution.';
-        if ('updateEvent' in this.outboxRepo && typeof (this.outboxRepo as any).updateEvent === 'function') {
-          await (this.outboxRepo as any).updateEvent(job.id, {
-            status: 'DEAD_LETTER',
-            errorLog: errMessage,
-            nextAttemptAt: null,
-            payload,
-          });
-        } else {
-          await this.outboxRepo.markDeadLetter(job.id, errMessage);
-        }
+        await this.outboxRepo.markDeadLetter(job.id, {
+          errorLog: errMessage,
+          claimToken: job.claimToken,
+          expectedClaimEpoch: job.claimEpoch!,
+          workerId: this.workerId,
+          ownerInstanceId: job.ownerInstanceId,
+        });
 
         return {
           actionId: payload.actionId,
@@ -621,8 +693,6 @@ export class ExecutionWorker {
       }
 
       const executedAt = adapterResult.executedAt || new Date().toISOString();
-      payload.lease = null;
-      payload.dispatchState = null;
 
       // Check if approval was revoked post-inscription
       if (this.approvalRepo) {
@@ -693,74 +763,72 @@ export class ExecutionWorker {
         }
       }
 
-      const outboxSqlite = (this.outboxRepo as any)?.instance?.sqlite || (this.outboxRepo as any)?.sqlite;
-      const observerSqlite = (this.observationRepo as any)?.instance?.sqlite || (this.observationRepo as any)?.sqlite;
-      const isSharedSqlite = Boolean(outboxSqlite && observerSqlite && outboxSqlite === observerSqlite);
-
-      if (this.observationRepo && isSharedSqlite) {
-        const now = new Date().toISOString();
-        const payloadJson = JSON.stringify(payload);
-        const updateStmt = outboxSqlite.prepare(`
-          UPDATE instaflow_outbox_events
-          SET status = 'SENT',
-              next_attempt_at = NULL,
-              error_log = NULL,
-              payload = ?,
-              updated_at = ?
-          WHERE id = ?
-        `);
-        const scheduleStmt = outboxSqlite.prepare(`
-          INSERT INTO telemetry_observation_schedules (
-            id, cycle_id, action_id, outbox_event_id, channel, checkpoint_window,
-            window_start, window_end, due_at, status, lease_owner, lease_expires_at,
-            lease_generation, attempt_count, max_attempts, last_attempt_at, next_attempt_at,
-            observation_ids, error_log, created_at, updated_at
-          ) VALUES (
-            ?, ?, ?, ?, ?, ?,
-            ?, ?, ?, ?, NULL, NULL,
-            0, 0, ?, NULL, NULL,
-            NULL, NULL, ?, ?
-          )
-          ON CONFLICT(action_id, checkpoint_window) DO NOTHING;
-        `);
-
-        const sharedTx = outboxSqlite.transaction(() => {
-          updateStmt.run(payloadJson, now, job.id);
-          for (const s of schedules) {
-            const id = `obs_sch_${crypto.randomUUID()}`;
-            scheduleStmt.run(
-              id,
-              s.cycleId ?? null,
-              s.actionId,
-              s.outboxEventId,
-              s.channel,
-              s.checkpointWindow,
-              s.windowStart,
-              s.windowEnd,
-              s.dueAt,
-              'SCHEDULED',
-              s.maxAttempts ?? 5,
-              now,
-              now
-            );
-          }
+      try {
+        await this.outboxRepo.markSent(job.id, {
+          claimToken: job.claimToken,
+          expectedClaimEpoch: job.claimEpoch!,
+          workerId: this.workerId,
+          ownerInstanceId: job.ownerInstanceId,
+          externalReferenceId,
+          safeMetadata: sanitizeMetadata(adapterResult.safeMetadata, job.claimToken) || {},
         });
-        sharedTx();
-      } else {
-        if ('updateEvent' in this.outboxRepo && typeof (this.outboxRepo as any).updateEvent === 'function') {
-          await (this.outboxRepo as any).updateEvent(job.id, {
-            status: 'SENT',
-            nextAttemptAt: null,
-            errorLog: null,
-            payload,
-          });
-        } else {
-          await this.outboxRepo.markSent(job.id);
-        }
 
         if (this.observationRepo && schedules.length > 0) {
           await this.observationRepo.scheduleCheckpoints(schedules);
         }
+      } catch (err: unknown) {
+        if (err instanceof OutboxLateSuccessSupersededError) {
+          this.logger?.warn?.(
+            {
+              jobId: job.id,
+              orphanedReceiptId: err.orphanedReceiptId,
+              externalReferenceId: err.externalReferenceId,
+              claimEpoch: err.claimEpoch,
+            },
+            `Outbox event "${job.id}" claim was superseded before completion. Late success receipt preserved in orphaned receipts.`
+          );
+
+          return {
+            actionId: payload.actionId,
+            idempotencyKey: payload.idempotencyKey,
+            status: 'SUPERSEDED_ORPHAN',
+            success: false,
+            isRetryable: false,
+            errorCategory: 'LATE_SUCCESS_SUPERSEDED',
+            errorMessage: sanitizeLogOutput(err.message, job.claimToken),
+            externalReferenceId: err.externalReferenceId,
+            executedAt,
+            correlationId,
+            durationMs: Date.now() - startTime,
+            attemptNumber,
+            safeMetadata: {
+              ...sanitizeMetadata(adapterResult.safeMetadata, job.claimToken),
+              orphanedReceiptId: err.orphanedReceiptId,
+              claimEpoch: err.claimEpoch,
+            },
+          };
+        }
+
+        // Operational Alert: External dispatch succeeded, but local database persistence failed.
+        // Complete Log-Injection Protection: Normalize CR/LF characters in both error message and
+        // externalReferenceId to prevent CWE-117 log forging. Never log the raw err object or stack.
+        if (externalReferenceId) {
+          const rawErrorMsg = (err as Error)?.message || String(err);
+          const sanitizedErrorMsg = sanitizeLogOutput(rawErrorMsg, job.claimToken).replace(/[\r\n]+/g, ' ');
+          const sanitizedExternalRef = sanitizeLogOutput(String(externalReferenceId), job.claimToken).replace(/[\r\n]+/g, ' ');
+          this.logger?.error?.(
+            {
+              jobId: job.id,
+              externalReferenceId: sanitizedExternalRef,
+              actionId: payload.actionId,
+              correlationId,
+              error: sanitizedErrorMsg,
+            },
+            `CRITICAL_DELIVERY_RECEIPT_PERSISTENCE_FAILED: External dispatch succeeded with reference "${sanitizedExternalRef}", but database persistence failed. Event will quarantine upon lease expiry for manual inspection.`
+          );
+        }
+
+        throw err;
       }
 
       return {
@@ -774,7 +842,7 @@ export class ExecutionWorker {
         correlationId,
         durationMs,
         attemptNumber,
-        safeMetadata: payload.safeMetadata,
+        safeMetadata: sanitizeMetadata(payload.safeMetadata, job.claimToken) || {},
       };
     }
 
@@ -782,8 +850,6 @@ export class ExecutionWorker {
     // If the adapter explicitly returned a retryable result and retry count has not exceeded maxAttempts:
     const isRetryable = Boolean(adapterResult.isRetryable && attemptNumber < this.maxAttempts);
     if (isRetryable) {
-      payload.lease = null;
-      payload.dispatchState = null;
       return await this.rescheduleRetryableError(
         job,
         payload,
@@ -796,7 +862,6 @@ export class ExecutionWorker {
     }
 
     // Permanent or Exhausted Failure:
-    payload.lease = null;
     return await this.failJobPermanently(
       job,
       payload,
@@ -810,16 +875,17 @@ export class ExecutionWorker {
 
   private async persistTerminalFailure(
     jobId: string,
-    payload: ExecutableActionPayload,
-    errorLog: string
+    _payload: ExecutableActionPayload,
+    errorLog: string,
+    job?: InstaFlowOutboxEvent
   ): Promise<void> {
-    payload.lease = null;
-    if (this.outboxRepo.updateEvent) {
-      await this.outboxRepo.updateEvent(jobId, {
-        status: 'DEAD_LETTER',
+    if (job?.claimToken && job?.claimEpoch !== undefined) {
+      await this.outboxRepo.markDeadLetter(jobId, {
         errorLog,
-        nextAttemptAt: null,
-        payload: payload as unknown as Record<string, unknown>,
+        claimToken: job.claimToken,
+        expectedClaimEpoch: job.claimEpoch,
+        workerId: this.workerId,
+        ownerInstanceId: job.ownerInstanceId,
       });
     } else {
       await this.outboxRepo.markDeadLetter(jobId, errorLog);
@@ -828,16 +894,17 @@ export class ExecutionWorker {
 
   private async persistRetrySchedule(
     jobId: string,
-    payload: ExecutableActionPayload,
-    nextAttemptAt: string
+    _payload: ExecutableActionPayload,
+    nextAttemptAt: string,
+    job?: InstaFlowOutboxEvent
   ): Promise<void> {
-    payload.lease = null;
-    payload.dispatchState = null;
-    if (this.outboxRepo.updateEvent) {
-      await this.outboxRepo.updateEvent(jobId, {
-        status: 'PENDING',
+    if (job?.claimToken && job?.claimEpoch !== undefined) {
+      await this.outboxRepo.rescheduleRetry(jobId, {
         nextAttemptAt,
-        payload: payload as unknown as Record<string, unknown>,
+        claimToken: job.claimToken,
+        expectedClaimEpoch: job.claimEpoch,
+        workerId: this.workerId,
+        ownerInstanceId: job.ownerInstanceId,
       });
     } else {
       await this.outboxRepo.rescheduleRetry(jobId, nextAttemptAt);
@@ -853,10 +920,10 @@ export class ExecutionWorker {
     correlationId: string,
     startTime: number
   ): Promise<NormalizedExecutionResult> {
-    const sanitizedErrorMessage = sanitizeLogOutput(rawErrorMessage);
+    const sanitizedErrorMessage = sanitizeLogOutput(rawErrorMessage, job.claimToken);
     const durationMs = Date.now() - startTime;
 
-    await this.persistTerminalFailure(job.id, payload, sanitizedErrorMessage);
+    await this.persistTerminalFailure(job.id, payload, sanitizedErrorMessage, job);
 
     return {
       actionId: payload.actionId,
@@ -883,12 +950,12 @@ export class ExecutionWorker {
     correlationId: string,
     startTime: number
   ): Promise<NormalizedExecutionResult> {
-    const sanitizedErrorMessage = sanitizeLogOutput(rawErrorMessage);
+    const sanitizedErrorMessage = sanitizeLogOutput(rawErrorMessage, job.claimToken);
     const durationMs = Date.now() - startTime;
     const delaySeconds = Math.min(3600, 5 * Math.pow(2, attemptNumber - 1));
     const nextAttemptAt = new Date(Date.now() + delaySeconds * 1000).toISOString();
 
-    await this.persistRetrySchedule(job.id, payload, nextAttemptAt);
+    await this.persistRetrySchedule(job.id, payload, nextAttemptAt, job);
 
     return {
       actionId: payload.actionId,

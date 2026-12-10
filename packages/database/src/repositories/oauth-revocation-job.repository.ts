@@ -6,7 +6,7 @@ import type {
   RevocationCompletionResult,
 } from '../interfaces/oauth-revocation-job.interface.js';
 import type { ClockFn } from '../interfaces/oauth-credential.interface.js';
-import type { OAuthRevocationJobRow } from '../schema/oauth.js';
+import type { OAuthVaultRevocationJobRow } from '../schema/oauth.js';
 
 export class RevocationLeaseFencedError extends Error {
   constructor(message: string) {
@@ -35,7 +35,7 @@ export class SqliteOAuthRevocationJobRepository implements IOAuthRevocationJobRe
     this.clock = options?.clock ?? (() => new Date().toISOString());
   }
 
-  async enqueueJob(params: EnqueueRevocationJobParams): Promise<OAuthRevocationJobRow> {
+  async enqueueJob(params: EnqueueRevocationJobParams): Promise<OAuthVaultRevocationJobRow> {
     const rawDb = this.sqlite;
     const id = params.id || `revjob_${crypto.randomUUID()}`;
     const attempts = params.attempts ?? 0;
@@ -46,7 +46,7 @@ export class SqliteOAuthRevocationJobRepository implements IOAuthRevocationJobRe
       const nextRetryAt = params.nextRetryAt || lockAcquiredNow;
 
       const insertStmt = rawDb.prepare(`
-        INSERT INTO oauth_revocation_jobs (
+        INSERT INTO oauth_vault_revocation_jobs (
           id, credential_id, workspace_id, platform, account_reference,
           expected_credential_version, encrypted_token_to_revoke, token_iv, token_auth_tag,
           token_key_version, token_type, status, attempts, max_attempts, next_retry_at,
@@ -79,7 +79,7 @@ export class SqliteOAuthRevocationJobRepository implements IOAuthRevocationJobRe
         now: lockAcquiredNow,
       });
 
-      const selectStmt = rawDb.prepare('SELECT * FROM oauth_revocation_jobs WHERE id = ?');
+      const selectStmt = rawDb.prepare('SELECT * FROM oauth_vault_revocation_jobs WHERE id = ?');
       const row = selectStmt.get(id) as any;
       return this.mapJobRow(row);
     });
@@ -90,15 +90,15 @@ export class SqliteOAuthRevocationJobRepository implements IOAuthRevocationJobRe
   async claimNextDueJob(
     workerId: string,
     leaseDurationMs = 60_000
-  ): Promise<OAuthRevocationJobRow | null> {
+  ): Promise<OAuthVaultRevocationJobRow | null> {
     const rawDb = this.sqlite;
-    const claimTx = rawDb.transaction((): OAuthRevocationJobRow | null => {
+    const claimTx = rawDb.transaction((): OAuthVaultRevocationJobRow | null => {
       const lockAcquiredNow = this.clock();
       const leaseExpiresAt = new Date(new Date(lockAcquiredNow).getTime() + leaseDurationMs).toISOString();
 
       // Find one due candidate (PENDING or CLAIMED with expired lease)
       const findStmt = rawDb.prepare(`
-        SELECT id FROM oauth_revocation_jobs
+        SELECT id FROM oauth_vault_revocation_jobs
         WHERE (status = 'PENDING' OR (status = 'CLAIMED' AND lease_expires_at <= @lockAcquiredNow))
           AND next_retry_at <= @lockAcquiredNow
         ORDER BY next_retry_at ASC
@@ -110,7 +110,7 @@ export class SqliteOAuthRevocationJobRepository implements IOAuthRevocationJobRe
 
       // Claim it atomically with incremented lease_token
       const updateStmt = rawDb.prepare(`
-        UPDATE oauth_revocation_jobs
+        UPDATE oauth_vault_revocation_jobs
         SET
           status = 'CLAIMED',
           lease_owner = @workerId,
@@ -131,7 +131,7 @@ export class SqliteOAuthRevocationJobRepository implements IOAuthRevocationJobRe
 
       if (res.changes !== 1) return null;
 
-      const row = rawDb.prepare('SELECT * FROM oauth_revocation_jobs WHERE id = ?').get(candidate.id) as any;
+      const row = rawDb.prepare('SELECT * FROM oauth_vault_revocation_jobs WHERE id = ?').get(candidate.id) as any;
       return this.mapJobRow(row);
     });
 
@@ -139,7 +139,7 @@ export class SqliteOAuthRevocationJobRepository implements IOAuthRevocationJobRe
   }
 
   async completeJobAtomic(
-    job: OAuthRevocationJobRow,
+    job: OAuthVaultRevocationJobRow,
     workerId: string
   ): Promise<RevocationCompletionResult> {
     const rawDb = this.sqlite;
@@ -149,7 +149,7 @@ export class SqliteOAuthRevocationJobRepository implements IOAuthRevocationJobRe
 
       // 2. Fenced Job Completion & Immediate Token Snapshot Scrubbing
       const completeJobStmt = rawDb.prepare(`
-        UPDATE oauth_revocation_jobs
+        UPDATE oauth_vault_revocation_jobs
         SET
           status = 'COMPLETED',
           encrypted_token_to_revoke = '',
@@ -181,14 +181,14 @@ export class SqliteOAuthRevocationJobRepository implements IOAuthRevocationJobRe
       // 3. Query Current Credential State for Explicit Outcome Resolution
       const credRow = rawDb.prepare(`
         SELECT id, status, credential_version
-        FROM oauth_credentials
+        FROM oauth_vault_credentials
         WHERE id = @credentialId
       `).get({ credentialId: job.credentialId }) as { id: string; status: string; credential_version: number } | undefined;
 
       // OUTCOME 1: Matching Pending Credential
       if (credRow && credRow.status === 'REVOCATION_PENDING' && credRow.credential_version === job.expectedCredentialVersion) {
         rawDb.prepare(`
-          UPDATE oauth_credentials
+          UPDATE oauth_vault_credentials
           SET
             status = 'REVOKED',
             encrypted_access_token = '',
@@ -225,7 +225,7 @@ export class SqliteOAuthRevocationJobRepository implements IOAuthRevocationJobRe
           : `ACTIVE_CREDENTIAL_PRESERVED_VERSION_${credRow.credential_version}_EXPECTED_${job.expectedCredentialVersion}`;
 
         rawDb.prepare(`
-          UPDATE oauth_revocation_jobs
+          UPDATE oauth_vault_revocation_jobs
           SET last_error = @reconnectNote, updated_at = @lockAcquiredNow
           WHERE id = @jobId;
         `).run({
@@ -234,7 +234,7 @@ export class SqliteOAuthRevocationJobRepository implements IOAuthRevocationJobRe
           lockAcquiredNow,
         });
 
-        // INVARIANT: oauth_credentials is NEVER modified. Zero columns touched.
+        // INVARIANT: oauth_vault_credentials is NEVER modified. Zero columns touched.
         return {
           outcome: 'RECONNECTED_PRESERVED_JOB_COMPLETED',
           jobId: job.id,
@@ -256,7 +256,7 @@ export class SqliteOAuthRevocationJobRepository implements IOAuthRevocationJobRe
         ).toISOString();
 
         rawDb.prepare(`
-          UPDATE oauth_credentials
+          UPDATE oauth_vault_credentials
           SET
             status = 'REVOCATION_FAILED_TERMINAL',
             encrypted_access_token = '',
@@ -282,7 +282,7 @@ export class SqliteOAuthRevocationJobRepository implements IOAuthRevocationJobRe
         });
 
         rawDb.prepare(`
-          UPDATE oauth_revocation_jobs
+          UPDATE oauth_vault_revocation_jobs
           SET last_error = @errorMsg,
               terminal_retention_until = @retentionUntil,
               updated_at = @lockAcquiredNow
@@ -306,7 +306,7 @@ export class SqliteOAuthRevocationJobRepository implements IOAuthRevocationJobRe
       const orphanNote = `RECONCILIATION_ORPHANED_CREDENTIAL_STATUS_${foundStatus}`;
 
       rawDb.prepare(`
-        UPDATE oauth_revocation_jobs
+        UPDATE oauth_vault_revocation_jobs
         SET last_error = @orphanNote, updated_at = @lockAcquiredNow
         WHERE id = @jobId;
       `).run({ jobId: job.id, orphanNote, lockAcquiredNow });
@@ -314,7 +314,7 @@ export class SqliteOAuthRevocationJobRepository implements IOAuthRevocationJobRe
       // Defense-in-depth: Strictly barred from updating ACTIVE credentials
       if (credRow && credRow.status !== 'ACTIVE') {
         rawDb.prepare(`
-          UPDATE oauth_credentials
+          UPDATE oauth_vault_credentials
           SET revocation_last_error = @orphanNote, updated_at = @lockAcquiredNow
           WHERE id = @credentialId
             AND status != 'ACTIVE';
@@ -333,7 +333,7 @@ export class SqliteOAuthRevocationJobRepository implements IOAuthRevocationJobRe
   }
 
   async retryJob(
-    job: OAuthRevocationJobRow,
+    job: OAuthVaultRevocationJobRow,
     workerId: string,
     nextRetryAt: string,
     errorMessage: string
@@ -344,7 +344,7 @@ export class SqliteOAuthRevocationJobRepository implements IOAuthRevocationJobRe
       const sanitizedError = errorMessage.slice(0, 500);
 
       const res = rawDb.prepare(`
-        UPDATE oauth_revocation_jobs
+        UPDATE oauth_vault_revocation_jobs
         SET
           status = 'PENDING',
           attempts = attempts + 1,
@@ -374,7 +374,7 @@ export class SqliteOAuthRevocationJobRepository implements IOAuthRevocationJobRe
   }
 
   async failTerminalJob(
-    job: OAuthRevocationJobRow,
+    job: OAuthVaultRevocationJobRow,
     workerId: string,
     errorMessage: string,
     retentionDurationDays = 30
@@ -389,7 +389,7 @@ export class SqliteOAuthRevocationJobRepository implements IOAuthRevocationJobRe
 
       // 1. Fenced Job Terminal Transition
       const jobRes = rawDb.prepare(`
-        UPDATE oauth_revocation_jobs
+        UPDATE oauth_vault_revocation_jobs
         SET
           status = 'FAILED_TERMINAL',
           attempts = attempts + 1,
@@ -422,7 +422,7 @@ export class SqliteOAuthRevocationJobRepository implements IOAuthRevocationJobRe
       // INVARIANT: Matches ONLY original pending version!
       // If reconnected (status='ACTIVE' or version > expectedVersion), changes === 0 (Untouched!)
       const credRes = rawDb.prepare(`
-        UPDATE oauth_credentials
+        UPDATE oauth_vault_credentials
         SET
           status = 'REVOCATION_FAILED_TERMINAL',
           terminal_retention_until = @retentionUntil,
@@ -446,7 +446,7 @@ export class SqliteOAuthRevocationJobRepository implements IOAuthRevocationJobRe
       if (credRes.changes === 0) {
         // Credential was reconnected or altered: record durable audit record on job
         rawDb.prepare(`
-          UPDATE oauth_revocation_jobs
+          UPDATE oauth_vault_revocation_jobs
           SET last_error = last_error || ' [RECONNECTED_CREDENTIAL_PRESERVED]', updated_at = @lockAcquiredNow
           WHERE id = @jobId;
         `).run({ jobId: job.id, lockAcquiredNow });
@@ -463,7 +463,7 @@ export class SqliteOAuthRevocationJobRepository implements IOAuthRevocationJobRe
     const tx = rawDb.transaction(() => {
       const lockAcquiredNow = this.clock();
       const res = rawDb.prepare(`
-        UPDATE oauth_revocation_jobs
+        UPDATE oauth_vault_revocation_jobs
         SET
           status = 'PENDING',
           lease_owner = NULL,
@@ -484,7 +484,7 @@ export class SqliteOAuthRevocationJobRepository implements IOAuthRevocationJobRe
     const tx = rawDb.transaction(() => {
       const lockAcquiredNow = this.clock();
       const res = rawDb.prepare(`
-        UPDATE oauth_revocation_jobs
+        UPDATE oauth_vault_revocation_jobs
         SET
           encrypted_token_to_revoke = '',
           token_iv = '',
@@ -502,22 +502,22 @@ export class SqliteOAuthRevocationJobRepository implements IOAuthRevocationJobRe
     return tx.immediate();
   }
 
-  async findById(jobId: string): Promise<OAuthRevocationJobRow | null> {
+  async findById(jobId: string): Promise<OAuthVaultRevocationJobRow | null> {
     const rawDb = this.sqlite;
-    const stmt = rawDb.prepare('SELECT * FROM oauth_revocation_jobs WHERE id = ?');
+    const stmt = rawDb.prepare('SELECT * FROM oauth_vault_revocation_jobs WHERE id = ?');
     const row = stmt.get(jobId) as any;
     if (!row) return null;
     return this.mapJobRow(row);
   }
 
-  async listByWorkspace(workspaceId: string): Promise<OAuthRevocationJobRow[]> {
+  async listByWorkspace(workspaceId: string): Promise<OAuthVaultRevocationJobRow[]> {
     const rawDb = this.sqlite;
-    const stmt = rawDb.prepare('SELECT * FROM oauth_revocation_jobs WHERE workspace_id = ? ORDER BY created_at DESC');
+    const stmt = rawDb.prepare('SELECT * FROM oauth_vault_revocation_jobs WHERE workspace_id = ? ORDER BY created_at DESC');
     const rows = stmt.all(workspaceId) as any[];
     return rows.map((r) => this.mapJobRow(r));
   }
 
-  private mapJobRow(row: any): OAuthRevocationJobRow {
+  private mapJobRow(row: any): OAuthVaultRevocationJobRow {
     return {
       id: row.id,
       credentialId: row.credential_id,

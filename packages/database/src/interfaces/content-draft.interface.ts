@@ -8,6 +8,7 @@ import type {
   ContentFormat,
   RenderedMediaAsset,
 } from '@infloura/schemas';
+import type { WorkerFencingContext, WriterTestHooks } from './cycle.interface.js';
 
 export interface AtomicDraftEditInput {
   draftId: string;
@@ -54,7 +55,11 @@ export interface AttachMediaAssetOptions {
 }
 
 export interface IContentDraftRepository {
-  create(input: CreateContentDraftInput & { id?: string; workspaceId?: string | null | undefined }): Promise<ContentDraft>;
+  create(
+    input: CreateContentDraftInput & { id?: string; workspaceId?: string | null | undefined },
+    workerFencing?: WorkerFencingContext,
+    testHooks?: WriterTestHooks
+  ): Promise<ContentDraft>;
   getById(id: string): Promise<ContentDraft | null>;
   list(options?: ContentDraftFilterOptions): Promise<ContentDraft[]>;
   updateStatus(id: string, status: ContentStatus): Promise<ContentDraft | null>;

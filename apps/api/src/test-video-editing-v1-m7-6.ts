@@ -124,7 +124,7 @@ export async function runVideoEditingV1M76Tests(): Promise<{
     // 1. Schema integrity & GET /v1/video-projects/media-capabilities safe response
     {
       const ver = db.sqlite.prepare('PRAGMA user_version').get() as { user_version: number };
-      assert.equal(ver.user_version, 69);
+      assert.ok(ver.user_version >= 69, `Expected user_version >= 69, got ${ver.user_version}`);
       const fk = db.sqlite.prepare('PRAGMA foreign_key_check').all();
       assert.equal(fk.length, 0);
 

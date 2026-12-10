@@ -102,6 +102,8 @@ export interface ActionEvaluationInput {
   funnelStage: string;
   channel: string;
   cohortKey?: string | undefined;
+  workerFencing?: any | undefined;
+  testHooks?: any | undefined;
 }
 
 export interface LearningExtractionInput {

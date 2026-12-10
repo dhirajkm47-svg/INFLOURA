@@ -42,6 +42,11 @@ export const WorkerConfigSchema = z.object({
     .default(false),
   INFLOURA_BACKUP_INTERVAL_MS: z.coerce.number().int().min(1000).max(604_800_000).default(86_400_000),
   INFLOURA_BACKUP_RETENTION_COUNT: z.coerce.number().int().min(1).max(365).default(7),
+  SOCIAL_LIFECYCLE_POLL_INTERVAL_MS: z.coerce.number().int().min(500).max(3600000).default(30000),
+  SOCIAL_REFRESH_WINDOW_MS: z.coerce.number().int().min(1000).max(86400000).default(900000),
+  SOCIAL_REFRESH_LEASE_DURATION_MS: z.coerce.number().int().min(1000).max(600000).default(60000),
+  SOCIAL_OAUTH_TIMEOUT_MS: z.coerce.number().int().min(1000).max(120000).default(10000),
+  SOCIAL_REVOCATION_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(20).default(5),
   INSTAGRAM_EXECUTION_MODE: z.enum(['MOCK', 'CONTROLLED_INTEGRATION', 'LIVE']).default('MOCK'),
   INSTAGRAM_EXECUTION_ENABLED: z
     .union([z.boolean(), z.string()])
@@ -79,6 +84,14 @@ export function loadWorkerConfig(overrides?: Partial<WorkerConfig>): WorkerConfi
       overrides?.INFLOURA_BACKUP_INTERVAL_MS ?? process.env.INFLOURA_BACKUP_INTERVAL_MS,
     INFLOURA_BACKUP_RETENTION_COUNT:
       overrides?.INFLOURA_BACKUP_RETENTION_COUNT ?? process.env.INFLOURA_BACKUP_RETENTION_COUNT,
+    SOCIAL_LIFECYCLE_POLL_INTERVAL_MS:
+      overrides?.SOCIAL_LIFECYCLE_POLL_INTERVAL_MS ?? process.env.SOCIAL_LIFECYCLE_POLL_INTERVAL_MS,
+    SOCIAL_REFRESH_WINDOW_MS: overrides?.SOCIAL_REFRESH_WINDOW_MS ?? process.env.SOCIAL_REFRESH_WINDOW_MS,
+    SOCIAL_REFRESH_LEASE_DURATION_MS:
+      overrides?.SOCIAL_REFRESH_LEASE_DURATION_MS ?? process.env.SOCIAL_REFRESH_LEASE_DURATION_MS,
+    SOCIAL_OAUTH_TIMEOUT_MS: overrides?.SOCIAL_OAUTH_TIMEOUT_MS ?? process.env.SOCIAL_OAUTH_TIMEOUT_MS,
+    SOCIAL_REVOCATION_MAX_ATTEMPTS:
+      overrides?.SOCIAL_REVOCATION_MAX_ATTEMPTS ?? process.env.SOCIAL_REVOCATION_MAX_ATTEMPTS,
     INSTAGRAM_EXECUTION_MODE: overrides?.INSTAGRAM_EXECUTION_MODE ?? process.env.INSTAGRAM_EXECUTION_MODE,
     INSTAGRAM_EXECUTION_ENABLED: overrides?.INSTAGRAM_EXECUTION_ENABLED ?? process.env.INSTAGRAM_EXECUTION_ENABLED,
     INFLOURA_INSTAFLOW_PROVIDER: overrides?.INFLOURA_INSTAFLOW_PROVIDER ?? process.env.INFLOURA_INSTAFLOW_PROVIDER,

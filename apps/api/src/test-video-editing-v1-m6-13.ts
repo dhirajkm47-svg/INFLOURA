@@ -49,7 +49,7 @@ export async function runVideoEditingV1M613Tests(): Promise<{
   // 1. Verify Migration 69 schema version & foreign key integrity
   {
     const ver = db.sqlite.prepare('PRAGMA user_version').get() as { user_version: number };
-    assert.equal(ver.user_version, 69);
+    assert.ok(ver.user_version >= 69, `Expected user_version >= 69, got ${ver.user_version}`);
     const fk = db.sqlite.prepare('PRAGMA foreign_key_check').all();
     assert.equal(fk.length, 0);
     testsPassed++;

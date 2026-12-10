@@ -1,3 +1,5 @@
+import type { WorkerFencingContext, WriterTestHooks } from './cycle.interface.js';
+
 export type CheckpointWindow = '24H' | '48H' | '7D' | 'IMMEDIATE_DEV';
 export type ObservationScheduleStatus = 'SCHEDULED' | 'COLLECTING' | 'COMPLETED' | 'FAILED' | 'SKIPPED';
 
@@ -49,7 +51,11 @@ export interface ClaimCheckpointsOptions {
 export type CreateTelemetryObservationScheduleInput = CreateScheduleInput;
 
 export interface ITelemetryObservationRepository {
-  scheduleCheckpoints(schedules: CreateScheduleInput[]): Promise<TelemetryObservationSchedule[]>;
+  scheduleCheckpoints(
+    schedules: CreateScheduleInput[],
+    workerFencing?: WorkerFencingContext,
+    testHooks?: WriterTestHooks
+  ): Promise<TelemetryObservationSchedule[]>;
   claimEligibleCheckpoints(options: ClaimCheckpointsOptions): Promise<TelemetryObservationSchedule[]>;
   completeCheckpoint(
     id: string,

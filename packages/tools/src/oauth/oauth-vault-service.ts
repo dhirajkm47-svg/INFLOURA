@@ -3,7 +3,7 @@ import type {
   OAuthPlatform,
   IOAuthFlowSessionRepository,
   IOAuthCredentialRepository,
-  OAuthCredentialRow,
+  OAuthVaultCredentialRow,
 } from '@infloura/database';
 import {
   VaultCipher,
@@ -13,11 +13,11 @@ import {
 } from '../crypto/index.js';
 import type { IOAuthProviderClient } from './provider-client.interface.js';
 
-export class InvalidOAuthStateError extends Error {
+export class OAuthVaultInvalidStateError extends Error {
   public readonly code = 'INVALID_OAUTH_STATE_FORMAT';
   constructor(message: string) {
     super(message);
-    this.name = 'InvalidOAuthStateError';
+    this.name = 'OAuthVaultInvalidStateError';
   }
 }
 
@@ -63,18 +63,18 @@ const EXACT_STATE_REGEX = /^[a-zA-Z0-9_-]{43}$/;
 
 export function validateExactOAuthState(rawQueryState: unknown): string {
   if (typeof rawQueryState !== 'string') {
-    throw new InvalidOAuthStateError('Invalid OAuth state: state parameter must be a single string.');
+    throw new OAuthVaultInvalidStateError('Invalid OAuth state: state parameter must be a single string.');
   }
   if (Array.isArray(rawQueryState)) {
-    throw new InvalidOAuthStateError('Invalid OAuth state: duplicate state query parameters are forbidden.');
+    throw new OAuthVaultInvalidStateError('Invalid OAuth state: duplicate state query parameters are forbidden.');
   }
   if (rawQueryState.length !== 43) {
-    throw new InvalidOAuthStateError(
+    throw new OAuthVaultInvalidStateError(
       `Invalid OAuth state length: expected exactly 43 characters, received ${rawQueryState.length}.`
     );
   }
   if (!EXACT_STATE_REGEX.test(rawQueryState)) {
-    throw new InvalidOAuthStateError('Invalid OAuth state: state contains invalid characters or whitespace.');
+    throw new OAuthVaultInvalidStateError('Invalid OAuth state: state contains invalid characters or whitespace.');
   }
   return rawQueryState;
 }
@@ -191,7 +191,7 @@ export interface ProcessCallbackParams {
 
 export interface ProcessCallbackResult {
   success: boolean;
-  credential?: OAuthCredentialRow;
+  credential?: OAuthVaultCredentialRow;
   clearCookieName: string;
 }
 

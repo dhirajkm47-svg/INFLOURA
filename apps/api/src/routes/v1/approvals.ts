@@ -603,9 +603,22 @@ export const approvalRoutes = (
                     'RUNNING',
                     { currentStage: 'HUMAN_APPROVAL' }
                   )
-                : await repos.cycles.updateCycleState(c.id, 'RUNNING', {
+                : repos.cycles.maintenanceUpdateCycleStateUnfenced
+                ? await repos.cycles.maintenanceUpdateCycleStateUnfenced(c.id, 'RUNNING', {
                     currentStage: 'HUMAN_APPROVAL',
-                  });
+                  })
+                : await repos.cycles.updateCycleState(
+                    c.id,
+                    'RUNNING',
+                    { currentStage: 'HUMAN_APPROVAL' },
+                    {
+                      expectedPriorState: 'WAITING_FOR_APPROVAL',
+                      instanceId: 'api_approvals_route',
+                      processEpoch: 1,
+                      expectedLockEpoch: 1,
+                      daemonRole: 'API_SERVER',
+                    }
+                  );
 
               if (claimed) {
                 await repos.cycles.recordEvent({
@@ -637,9 +650,22 @@ export const approvalRoutes = (
                     'RUNNING',
                     { currentStage: 'EXECUTION' }
                   )
-                : await repos.cycles.updateCycleState(c.id, 'RUNNING', {
+                : repos.cycles.maintenanceUpdateCycleStateUnfenced
+                ? await repos.cycles.maintenanceUpdateCycleStateUnfenced(c.id, 'RUNNING', {
                     currentStage: 'EXECUTION',
-                  });
+                  })
+                : await repos.cycles.updateCycleState(
+                    c.id,
+                    'RUNNING',
+                    { currentStage: 'EXECUTION' },
+                    {
+                      expectedPriorState: 'WAITING_FOR_APPROVAL',
+                      instanceId: 'api_approvals_route',
+                      processEpoch: 1,
+                      expectedLockEpoch: 1,
+                      daemonRole: 'API_SERVER',
+                    }
+                  );
 
               if (claimed) {
                 await repos.cycles.recordEvent({
@@ -857,9 +883,22 @@ export const approvalRoutes = (
                     'PAUSED',
                     { pausedAt: now }
                   )
-                : await repos.cycles.updateCycleState(c.id, 'PAUSED', {
+                : repos.cycles.maintenanceUpdateCycleStateUnfenced
+                ? await repos.cycles.maintenanceUpdateCycleStateUnfenced(c.id, 'PAUSED', {
                     pausedAt: now,
-                  });
+                  })
+                : await repos.cycles.updateCycleState(
+                    c.id,
+                    'PAUSED',
+                    { pausedAt: now },
+                    {
+                      expectedPriorState: 'WAITING_FOR_APPROVAL',
+                      instanceId: 'api_approvals_route',
+                      processEpoch: 1,
+                      expectedLockEpoch: 1,
+                      daemonRole: 'API_SERVER',
+                    }
+                  );
 
               if (paused) {
                 await repos.cycles.recordEvent({

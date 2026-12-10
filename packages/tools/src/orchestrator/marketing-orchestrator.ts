@@ -2,8 +2,10 @@ import {
   CampaignBriefSchema,
   CampaignExecutionModeSchema,
   type CampaignExecutionMode,
+  type CycleState,
   type MarketingCycle,
   type PolicyScope,
+  type StageStatus,
 } from '@infloura/schemas';
 import { ORDERED_CYCLE_STAGES } from '@infloura/schemas';
 import type {
@@ -23,12 +25,47 @@ import {
   InvalidCycleStateTransitionError,
   StageNotFoundError,
   UnsupportedExecutionModeError,
+  CycleExecutionAbortedError,
 } from './errors.js';
 import { CycleStateMachine } from './state-machine.js';
 import { StageRunner, type StageRunnerDependencies } from './stage-runner.js';
+import {
+  computeCanonicalScopeLockKey,
+  type CycleStateMutationFencingContext,
+  type DetailedCycleLock,
+  type StageMutationFencingContext,
+  type ScopeLockFencingContext,
+  CycleStreamEpochMismatchError,
+  CycleStateMutationFencedError,
+  StageMutationFencedError,
+} from '@infloura/database';
+import type { DatabaseProcessLeaseManager } from '../execution/process-lease.js';
+
+function isFencingOrAbortError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const name = (err as Error).name;
+  return (
+    err instanceof StageMutationFencedError ||
+    err instanceof CycleStateMutationFencedError ||
+    err instanceof CycleStreamEpochMismatchError ||
+    err instanceof CycleExecutionAbortedError ||
+    name === 'StageMutationFencedError' ||
+    name === 'CycleStateMutationFencedError' ||
+    name === 'CycleStreamEpochMismatchError' ||
+    name === 'CycleExecutionAbortedError'
+  );
+}
 
 export class MarketingOrchestrator implements IMarketingOrchestrator {
   private readonly stageRunner: StageRunner;
+  private processLeaseManager?: DatabaseProcessLeaseManager | undefined;
+  private explicitFencingContext?: ScopeLockFencingContext | undefined;
+  private readonly activeCycleLockEpochs = new Map<string, number>();
+  private readonly defaultFencingContext: ScopeLockFencingContext = {
+    instanceId: 'inst_orchestrator',
+    processEpoch: 1,
+    daemonRole: 'EXECUTION_WORKER',
+  };
 
   constructor(
     private readonly cycleRepo: ICycleRepository,
@@ -38,6 +75,228 @@ export class MarketingOrchestrator implements IMarketingOrchestrator {
       ...deps,
       cycleRepo,
     });
+  }
+
+  public setProcessLeaseManager(manager: DatabaseProcessLeaseManager): void {
+    this.processLeaseManager = manager;
+  }
+
+  public getProcessLeaseManager(): DatabaseProcessLeaseManager | undefined {
+    return this.processLeaseManager;
+  }
+
+  public setFencingContext(context: ScopeLockFencingContext): void {
+    this.explicitFencingContext = context;
+  }
+
+  private shouldPropagateFencingToStages(inputFencing?: ScopeLockFencingContext): boolean {
+    return Boolean(inputFencing || this.explicitFencingContext || this.processLeaseManager);
+  }
+
+  private computeLegacyScopeLockKey(scope: PolicyScope): string {
+    const audience = scope.targetAudience || 'GLOBAL';
+    const channel = scope.channel || 'ALL';
+    return `lock_scope_${audience}_${channel}`;
+  }
+
+  private async listCycleLocks(cycle: MarketingCycle): Promise<DetailedCycleLock[]> {
+    if (typeof this.cycleRepo.listLocksByCycleId === 'function') {
+      return this.cycleRepo.listLocksByCycleId(cycle.id);
+    }
+
+    const candidateKeys = Array.from(
+      new Set([this.computeScopeLockKey(cycle.scope), this.computeLegacyScopeLockKey(cycle.scope)])
+    );
+    const results: DetailedCycleLock[] = [];
+    for (const key of candidateKeys) {
+      const lock =
+        typeof this.cycleRepo.getLockDetails === 'function'
+          ? await this.cycleRepo.getLockDetails(key)
+          : await this.cycleRepo.getLock(key);
+      if (lock && lock.cycleId === cycle.id) {
+        const detailed = lock as DetailedCycleLock;
+        results.push({
+          ...detailed,
+          ownerInstanceId: detailed.ownerInstanceId ?? '',
+          ownerProcessEpoch: detailed.ownerProcessEpoch ?? 1,
+          lockEpoch: detailed.lockEpoch ?? 1,
+          isHeld: detailed.isHeld ?? true,
+        });
+      }
+    }
+    return results;
+  }
+
+  private async resolveAuthoritativeCycleLock(
+    cycle: MarketingCycle,
+    inputFencing?: { lockKey?: string | undefined }
+  ): Promise<{ lockKey: string; activeLock: DetailedCycleLock | null }> {
+    const nowMs = Date.now();
+    const allCycleLocks = await this.listCycleLocks(cycle);
+    const activeHeldLocks = allCycleLocks.filter(
+      (l) => l.isHeld && l.cycleId === cycle.id && new Date(l.expiresAt).getTime() > nowMs
+    );
+
+    if (activeHeldLocks.length > 1) {
+      throw new CycleStateMutationFencedError(
+        `Ambiguous lock ownership for cycle "${cycle.id}": multiple active locks held (${activeHeldLocks.map((l) => l.lockKey).join(', ')}).`
+      );
+    }
+
+    const singleActive = activeHeldLocks[0] ?? null;
+
+    if (inputFencing?.lockKey && inputFencing.lockKey.trim().length > 0) {
+      const explicitKey = inputFencing.lockKey.trim();
+      if (singleActive && singleActive.lockKey !== explicitKey) {
+        throw new CycleStateMutationFencedError(
+          `Scope lock key conflict for cycle "${cycle.id}": caller specified "${explicitKey}", but active lock is "${singleActive.lockKey}".`
+        );
+      }
+      return { lockKey: explicitKey, activeLock: singleActive };
+    }
+
+    if (singleActive) {
+      return { lockKey: singleActive.lockKey, activeLock: singleActive };
+    }
+
+    const canonicalKey = this.computeScopeLockKey(cycle.scope);
+    if (allCycleLocks.some((l) => l.lockKey === canonicalKey)) {
+      return { lockKey: canonicalKey, activeLock: null };
+    }
+    if (allCycleLocks.length === 1) {
+      return { lockKey: allCycleLocks[0]!.lockKey, activeLock: null };
+    }
+    if (allCycleLocks.length > 1) {
+      throw new CycleStateMutationFencedError(
+        `Ambiguous historical lock records for cycle "${cycle.id}": ${allCycleLocks.map((l) => l.lockKey).join(', ')}.`
+      );
+    }
+    return { lockKey: canonicalKey, activeLock: null };
+  }
+
+  public resolveScopeLockKey(
+    scope: PolicyScope,
+    fencingContext?: { lockKey?: string | undefined }
+  ): string {
+    if (fencingContext?.lockKey && fencingContext.lockKey.trim().length > 0) {
+      return fencingContext.lockKey.trim();
+    }
+    return this.computeScopeLockKey(scope);
+  }
+
+  private resolveFencingContext(inputFencing?: ScopeLockFencingContext): ScopeLockFencingContext {
+    if (inputFencing && inputFencing.instanceId && inputFencing.processEpoch && inputFencing.daemonRole) {
+      return inputFencing;
+    }
+    if (this.explicitFencingContext) {
+      return this.explicitFencingContext;
+    }
+    if (this.processLeaseManager) {
+      return {
+        instanceId: this.processLeaseManager.instanceId,
+        processEpoch: this.processLeaseManager.leaseEpoch,
+        daemonRole: this.processLeaseManager.role || 'EXECUTION_WORKER',
+      };
+    }
+    return this.defaultFencingContext;
+  }
+
+  private async getExpectedLockEpoch(
+    cycleId: string,
+    lockKey: string,
+    explicitEpoch?: number
+  ): Promise<number> {
+    if (typeof explicitEpoch === 'number') {
+      this.activeCycleLockEpochs.set(cycleId, explicitEpoch);
+      return explicitEpoch;
+    }
+    const cached = this.activeCycleLockEpochs.get(cycleId);
+    if (typeof cached === 'number') {
+      return cached;
+    }
+    const lock =
+      'getLockDetails' in this.cycleRepo &&
+      typeof (this.cycleRepo as any).getLockDetails === 'function'
+        ? await (this.cycleRepo as any).getLockDetails(lockKey)
+        : await this.cycleRepo.getLock(lockKey);
+    const epoch = lock?.lockEpoch ?? 1;
+    this.activeCycleLockEpochs.set(cycleId, epoch);
+    return epoch;
+  }
+
+  private async buildCycleFencingContext(
+    cycle: MarketingCycle,
+    expectedPriorState?: CycleState,
+    inputFencing?: ScopeLockFencingContext,
+    expectedLockEpoch?: number,
+    resolvedLockKey?: string
+  ): Promise<CycleStateMutationFencingContext> {
+    const base = this.resolveFencingContext(inputFencing);
+    const lockKey =
+      resolvedLockKey ?? (await this.resolveAuthoritativeCycleLock(cycle, inputFencing)).lockKey;
+    const lockEpoch = await this.getExpectedLockEpoch(cycle.id, lockKey, expectedLockEpoch);
+
+    const ctx: CycleStateMutationFencingContext = {
+      instanceId: base.instanceId,
+      processEpoch: base.processEpoch,
+      daemonRole: base.daemonRole,
+      lockKey,
+      expectedLockEpoch: lockEpoch,
+    };
+    if (expectedPriorState) {
+      ctx.expectedPriorState = expectedPriorState;
+    }
+    return ctx;
+  }
+
+  private async buildStageFencingContext(
+    cycle: MarketingCycle,
+    expectedStageStatus?: StageStatus,
+    inputFencing?: ScopeLockFencingContext,
+    expectedLockEpoch?: number,
+    streamEpoch?: number,
+    resolvedLockKey?: string
+  ): Promise<StageMutationFencingContext> {
+    const base = this.resolveFencingContext(inputFencing);
+    const lockKey =
+      resolvedLockKey ?? (await this.resolveAuthoritativeCycleLock(cycle, inputFencing)).lockKey;
+    const lockEpoch = await this.getExpectedLockEpoch(cycle.id, lockKey, expectedLockEpoch);
+
+    const ctx: StageMutationFencingContext = {
+      cycleId: cycle.id,
+      instanceId: base.instanceId,
+      processEpoch: base.processEpoch,
+      daemonRole: base.daemonRole,
+      lockKey,
+      expectedLockEpoch: lockEpoch,
+    };
+    if (typeof streamEpoch === 'number') {
+      ctx.expectedStreamEpoch = streamEpoch;
+      ctx.requireStreamEpoch = true;
+    }
+    if (expectedStageStatus) {
+      ctx.expectedStageStatus = expectedStageStatus;
+    }
+    return ctx;
+  }
+
+  private async safeReleaseLock(
+    lockKey: string,
+    cycle: MarketingCycle,
+    fencingCtx: ScopeLockFencingContext,
+    lockEpoch: number
+  ): Promise<void> {
+    const releaseOptions = {
+      instanceId: fencingCtx.instanceId,
+      processEpoch: fencingCtx.processEpoch,
+      lockEpoch,
+      daemonRole: fencingCtx.daemonRole,
+    };
+    let released = await this.cycleRepo.releaseLock(lockKey, cycle.id, releaseOptions);
+    if (!released && cycle.idempotencyKey) {
+      released = await this.cycleRepo.releaseLock(lockKey, cycle.idempotencyKey, releaseOptions);
+    }
+    this.activeCycleLockEpochs.delete(cycle.id);
   }
 
   /**
@@ -75,18 +334,32 @@ export class MarketingOrchestrator implements IMarketingOrchestrator {
       return existing;
     }
 
-    // 3. Scoped Concurrency Lock (isolated per workspace when workspaceId is provided)
+    const cycleId = input.id ?? `cyc_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+
+    // 3. Scoped Concurrency Lock (Step 70 fencing + optional workspace isolation when no explicit lockKey override)
+    const fencingBase = this.resolveFencingContext(input.fencingContext);
     const workspaceIdMeta =
       typeof input.metadata?.['workspaceId'] === 'string' && input.metadata['workspaceId'].trim()
         ? input.metadata['workspaceId'].trim()
         : undefined;
-    const lockKey = this.computeScopeLockKey(input.scope, workspaceIdMeta);
-    const lockAcquired = await this.cycleRepo.acquireLock(lockKey, idempotencyKey, 300000); // 5 min TTL
+    const lockKey =
+      input.fencingContext?.lockKey && input.fencingContext.lockKey.trim().length > 0
+        ? input.fencingContext.lockKey.trim()
+        : this.computeScopeLockKey(input.scope, workspaceIdMeta);
+    const lockAcquired = await this.cycleRepo.acquireLock(lockKey, cycleId, 300000, {
+      instanceId: fencingBase.instanceId,
+      processEpoch: fencingBase.processEpoch,
+      daemonRole: fencingBase.daemonRole,
+    });
     if (!lockAcquired) {
       throw new CycleLockedError(
         `Scope lock "${lockKey}" is currently held by another active cycle. Concurrency restricted.`
       );
     }
+    if (input.expectedLockEpoch === undefined) {
+      this.activeCycleLockEpochs.delete(cycleId);
+    }
+    const lockEpoch = await this.getExpectedLockEpoch(cycleId, lockKey, input.expectedLockEpoch);
 
     const mergedMetadata: Record<string, unknown> = {
       ...(input.metadata ?? {}),
@@ -96,6 +369,7 @@ export class MarketingOrchestrator implements IMarketingOrchestrator {
 
     // 3. Create Cycle in CREATED state
     const cycle = await this.cycleRepo.createCycle({
+      id: cycleId,
       triggerType: input.triggerType,
       correlationId,
       scope: input.scope,
@@ -130,9 +404,21 @@ export class MarketingOrchestrator implements IMarketingOrchestrator {
 
     // 6. Transition to RUNNING and start execution pipeline
     CycleStateMachine.assertCycleTransition('CREATED', 'RUNNING');
-    const runningCycle = await this.cycleRepo.updateCycleState(cycle.id, 'RUNNING', {
-      startedAt: new Date().toISOString(),
-    });
+    const runningCycle = await this.cycleRepo.updateCycleState(
+      cycle.id,
+      'RUNNING',
+      {
+        startedAt: new Date().toISOString(),
+      },
+      {
+        instanceId: fencingBase.instanceId,
+        processEpoch: fencingBase.processEpoch,
+        daemonRole: fencingBase.daemonRole,
+        lockKey,
+        expectedPriorState: 'CREATED',
+        expectedLockEpoch: lockEpoch,
+      }
+    );
 
     await this.cycleRepo.recordEvent({
       cycleId: cycle.id,
@@ -143,7 +429,17 @@ export class MarketingOrchestrator implements IMarketingOrchestrator {
     });
 
     // Run the pipeline
-    return this.runPipeline(runningCycle, input);
+    const pipelineInput: StartCycleInput = this.shouldPropagateFencingToStages(input.fencingContext)
+      ? {
+          ...input,
+          fencingContext: {
+            ...fencingBase,
+            lockKey,
+          },
+          expectedLockEpoch: input.expectedLockEpoch ?? lockEpoch,
+        }
+      : input;
+    return this.runPipeline(runningCycle, pipelineInput);
   }
 
   /**
@@ -175,8 +471,71 @@ export class MarketingOrchestrator implements IMarketingOrchestrator {
       );
     }
 
+    const fencingBase = this.resolveFencingContext(input.fencingContext);
+    const { lockKey, activeLock } = await this.resolveAuthoritativeCycleLock(cycle, input.fencingContext);
+
+    if (activeLock) {
+      const ownerMatches =
+        (!activeLock.ownerInstanceId || activeLock.ownerInstanceId === fencingBase.instanceId) &&
+        (activeLock.ownerProcessEpoch === undefined || activeLock.ownerProcessEpoch === fencingBase.processEpoch) &&
+        (input.expectedLockEpoch === undefined || activeLock.lockEpoch === input.expectedLockEpoch);
+      if (!ownerMatches) {
+        throw new CycleStateMutationFencedError(
+          `Cycle "${cycle.id}" lock "${lockKey}" is actively held by instance "${activeLock.ownerInstanceId}" (processEpoch ${activeLock.ownerProcessEpoch}, lockEpoch ${activeLock.lockEpoch}); caller "${fencingBase.instanceId}" (processEpoch ${fencingBase.processEpoch}) cannot resume.`
+        );
+      }
+      if (input.expectedLockEpoch === undefined) {
+        this.activeCycleLockEpochs.set(cycle.id, activeLock.lockEpoch);
+      }
+    } else {
+      let resumed = false;
+      if ('resumeCycleLock' in this.cycleRepo && typeof (this.cycleRepo as any).resumeCycleLock === 'function') {
+        resumed = await (this.cycleRepo as any).resumeCycleLock(lockKey, cycle.id, 300000, {
+          instanceId: fencingBase.instanceId,
+          processEpoch: fencingBase.processEpoch,
+          daemonRole: fencingBase.daemonRole,
+          expectedLockEpoch: input.expectedLockEpoch,
+        });
+      }
+      if (!resumed) {
+        const acquired = await this.cycleRepo.acquireLock(lockKey, cycle.id, 300000, {
+          instanceId: fencingBase.instanceId,
+          processEpoch: fencingBase.processEpoch,
+          daemonRole: fencingBase.daemonRole,
+        });
+        if (!acquired) {
+          throw new CycleLockedError(
+            `Scope lock "${lockKey}" is currently held or unavailable for cycle "${cycle.id}".`
+          );
+        }
+      }
+      if (input.expectedLockEpoch === undefined) {
+        this.activeCycleLockEpochs.delete(cycle.id);
+      }
+    }
+
+    const effectiveInputFencing: ScopeLockFencingContext | undefined =
+      this.shouldPropagateFencingToStages(input.fencingContext)
+        ? {
+            ...fencingBase,
+            lockKey,
+          }
+        : undefined;
+
+    const cycleFencingCtx = await this.buildCycleFencingContext(
+      cycle,
+      cycle.state,
+      effectiveInputFencing ?? input.fencingContext,
+      input.expectedLockEpoch,
+      lockKey
+    );
     CycleStateMachine.assertCycleTransition(cycle.state, 'RUNNING');
-    const resumedCycle = await this.cycleRepo.updateCycleState(cycle.id, 'RUNNING');
+    const resumedCycle = await this.cycleRepo.updateCycleState(
+      cycle.id,
+      'RUNNING',
+      undefined,
+      cycleFencingCtx
+    );
 
     await this.cycleRepo.recordEvent({
       cycleId: cycle.id,
@@ -190,6 +549,11 @@ export class MarketingOrchestrator implements IMarketingOrchestrator {
     return this.runPipeline(resumedCycle, {
       executionMode: input.executionMode,
       mockSimulations: input.mockSimulations,
+      fencingContext: effectiveInputFencing,
+      expectedLockEpoch: input.expectedLockEpoch ?? cycleFencingCtx.expectedLockEpoch,
+      abortSignal: input.abortSignal,
+      workerFencing: input.workerFencing,
+      testHooks: input.testHooks,
     } as StartCycleInput);
   }
 
@@ -202,10 +566,22 @@ export class MarketingOrchestrator implements IMarketingOrchestrator {
       throw new CycleNotFoundError(`Cycle with ID "${input.cycleId}" not found.`);
     }
 
+    const cycleFencingCtx = await this.buildCycleFencingContext(
+      cycle,
+      cycle.state,
+      input.fencingContext,
+      input.expectedLockEpoch
+    );
+
     CycleStateMachine.assertCycleTransition(cycle.state, 'PAUSED');
-    const pausedCycle = await this.cycleRepo.updateCycleState(cycle.id, 'PAUSED', {
-      pausedAt: new Date().toISOString(),
-    });
+    const pausedCycle = await this.cycleRepo.updateCycleState(
+      cycle.id,
+      'PAUSED',
+      {
+        pausedAt: new Date().toISOString(),
+      },
+      cycleFencingCtx
+    );
 
     await this.cycleRepo.recordEvent({
       cycleId: cycle.id,
@@ -228,17 +604,29 @@ export class MarketingOrchestrator implements IMarketingOrchestrator {
       throw new CycleNotFoundError(`Cycle with ID "${input.cycleId}" not found.`);
     }
 
-    CycleStateMachine.assertCycleTransition(cycle.state, 'CANCELLED');
-    const cancelledCycle = await this.cycleRepo.updateCycleState(cycle.id, 'CANCELLED', {
-      completedAt: new Date().toISOString(),
-      failureReason: input.reason,
-    });
-
-    const lockKey = this.computeScopeLockKey(
-      cycle.scope,
-      typeof cycle.metadata?.['workspaceId'] === 'string' ? (cycle.metadata['workspaceId'] as string) : undefined
+    const { lockKey } = await this.resolveAuthoritativeCycleLock(cycle, input.fencingContext);
+    const cycleFencingCtx = await this.buildCycleFencingContext(
+      cycle,
+      cycle.state,
+      input.fencingContext,
+      input.expectedLockEpoch,
+      lockKey
     );
-    await this.cycleRepo.releaseLock(lockKey, cycle.idempotencyKey);
+
+    CycleStateMachine.assertCycleTransition(cycle.state, 'CANCELLED');
+    const cancelledCycle = await this.cycleRepo.updateCycleState(
+      cycle.id,
+      'CANCELLED',
+      {
+        completedAt: new Date().toISOString(),
+        failureReason: input.reason,
+      },
+      cycleFencingCtx
+    );
+
+    const releaseFencing = this.resolveFencingContext(input.fencingContext);
+    const lockEpoch = await this.getExpectedLockEpoch(cycle.id, lockKey, input.expectedLockEpoch);
+    await this.safeReleaseLock(lockKey, cycle, releaseFencing, lockEpoch);
 
     await this.cycleRepo.recordEvent({
       cycleId: cycle.id,
@@ -266,12 +654,26 @@ export class MarketingOrchestrator implements IMarketingOrchestrator {
       throw new StageNotFoundError(`Stage "${input.stageType}" not found in cycle "${cycle.id}".`);
     }
 
+    const { lockKey: retryLockKey } = await this.resolveAuthoritativeCycleLock(cycle, input.fencingContext);
+    const stageFencingCtx = await this.buildStageFencingContext(
+      cycle,
+      stage.status,
+      input.fencingContext,
+      input.expectedLockEpoch,
+      cycle.streamEpoch,
+      retryLockKey
+    );
+
     // Reset stage status to PENDING
-    await this.cycleRepo.updateStage(stage.id, {
-      status: 'PENDING',
-      errorName: null,
-      errorMessage: null,
-    });
+    await this.cycleRepo.updateStage(
+      stage.id,
+      {
+        status: 'PENDING',
+        errorName: null,
+        errorMessage: null,
+      },
+      stageFencingCtx
+    );
 
     await this.cycleRepo.recordEvent({
       cycleId: cycle.id,
@@ -283,13 +685,32 @@ export class MarketingOrchestrator implements IMarketingOrchestrator {
       payload: { reason: input.reason },
     });
 
-    // Transition cycle back to RUNNING at the retried stage
-    const updatedCycle = await this.cycleRepo.updateCycleState(cycle.id, 'RUNNING', {
-      currentStage: input.stageType,
-      failureReason: null,
-    });
+    const cycleFencingCtx = await this.buildCycleFencingContext(
+      cycle,
+      cycle.state,
+      input.fencingContext,
+      input.expectedLockEpoch,
+      retryLockKey
+    );
 
-    return this.runPipeline(updatedCycle);
+    // Transition cycle back to RUNNING at the retried stage
+    const updatedCycle = await this.cycleRepo.updateCycleState(
+      cycle.id,
+      'RUNNING',
+      {
+        currentStage: input.stageType,
+        failureReason: null,
+      },
+      cycleFencingCtx
+    );
+
+    const retryFencingBase = this.resolveFencingContext(input.fencingContext);
+    return this.runPipeline(updatedCycle, {
+      fencingContext: this.shouldPropagateFencingToStages(input.fencingContext)
+        ? { ...retryFencingBase, lockKey: retryLockKey }
+        : undefined,
+      expectedLockEpoch: input.expectedLockEpoch ?? cycleFencingCtx.expectedLockEpoch,
+    } as StartCycleInput);
   }
 
   /**
@@ -303,13 +724,13 @@ export class MarketingOrchestrator implements IMarketingOrchestrator {
 
     const stages = await this.cycleRepo.getStagesByCycleId(cycle.id);
     const events = await this.cycleRepo.getEventsByCycleId(cycle.id);
-    const lockKey = this.computeScopeLockKey(
-      cycle.scope,
-      typeof cycle.metadata?.['workspaceId'] === 'string' ? (cycle.metadata['workspaceId'] as string) : undefined
+    const allCycleLocks = await this.listCycleLocks(cycle);
+    const nowMs = Date.now();
+    const activeLock = allCycleLocks.find(
+      (l) => l.isHeld && l.cycleId === cycle.id && new Date(l.expiresAt).getTime() > nowMs
     );
-    const lock = await this.cycleRepo.getLock(lockKey);
 
-    const isLocked = !!lock;
+    const isLocked = Boolean(activeLock);
     const canResume =
       cycle.state === 'PAUSED' ||
       cycle.state === 'WAITING_FOR_APPROVAL' ||
@@ -352,6 +773,16 @@ export class MarketingOrchestrator implements IMarketingOrchestrator {
     return processed;
   }
 
+  private async releaseCycleScopeLock(
+    cycle: MarketingCycle,
+    options?: StartCycleInput
+  ): Promise<void> {
+    const { lockKey } = await this.resolveAuthoritativeCycleLock(cycle, options?.fencingContext);
+    const releaseFencing = this.resolveFencingContext(options?.fencingContext);
+    const lockEpoch = await this.getExpectedLockEpoch(cycle.id, lockKey, options?.expectedLockEpoch);
+    await this.safeReleaseLock(lockKey, cycle, releaseFencing, lockEpoch);
+  }
+
   // ----------------------------------------------------
   // Internal Pipeline Loop
   // ----------------------------------------------------
@@ -362,6 +793,10 @@ export class MarketingOrchestrator implements IMarketingOrchestrator {
     let currentCycle = initialCycle;
 
     while (currentCycle.state === 'RUNNING') {
+      if (options?.abortSignal?.aborted) {
+        throw new CycleExecutionAbortedError('Pipeline execution aborted before stage.');
+      }
+
       const stage = await this.cycleRepo.getStageByType(currentCycle.id, currentCycle.currentStage);
       if (!stage) {
         throw new StageNotFoundError(
@@ -371,12 +806,23 @@ export class MarketingOrchestrator implements IMarketingOrchestrator {
 
       // Mark stage as RUNNING
       const now = new Date().toISOString();
-      await this.cycleRepo.updateStage(stage.id, {
-        status: 'RUNNING',
-        startedAt: stage.startedAt ?? now,
-        lastHeartbeatAt: now,
-        attemptCount: stage.attemptCount + 1,
-      });
+      const stageStartFencing = await this.buildStageFencingContext(
+        currentCycle,
+        stage.status,
+        options?.fencingContext,
+        options?.expectedLockEpoch,
+        currentCycle.streamEpoch
+      );
+      await this.cycleRepo.updateStage(
+        stage.id,
+        {
+          status: 'RUNNING',
+          startedAt: stage.startedAt ?? now,
+          lastHeartbeatAt: now,
+          attemptCount: stage.attemptCount + 1,
+        },
+        stageStartFencing
+      );
 
       await this.cycleRepo.recordEvent({
         cycleId: currentCycle.id,
@@ -387,15 +833,34 @@ export class MarketingOrchestrator implements IMarketingOrchestrator {
         actorId: 'marketing_orchestrator',
       });
 
+      if (options?.abortSignal?.aborted) {
+        throw new CycleExecutionAbortedError('Pipeline execution aborted before executing stage.');
+      }
+
       try {
         const result = await this.stageRunner.executeStage(currentCycle, stage, options);
 
+        if (options?.abortSignal?.aborted) {
+          throw new CycleExecutionAbortedError('Pipeline execution aborted after executing stage.');
+        }
+
         // Update stage record
-        await this.cycleRepo.updateStage(stage.id, {
-          status: result.status,
-          completedAt: result.status === 'COMPLETED' ? new Date().toISOString() : null,
-          outputReferences: result.outputReferences,
-        });
+        const stageCompletedFencing = await this.buildStageFencingContext(
+          currentCycle,
+          'RUNNING',
+          options?.fencingContext,
+          options?.expectedLockEpoch,
+          currentCycle.streamEpoch
+        );
+        await this.cycleRepo.updateStage(
+          stage.id,
+          {
+            status: result.status,
+            completedAt: result.status === 'COMPLETED' ? new Date().toISOString() : null,
+            outputReferences: result.outputReferences,
+          },
+          stageCompletedFencing
+        );
 
         // Merge artifact references into cycle
         const updates: Partial<MarketingCycle> = {};
@@ -438,13 +903,20 @@ export class MarketingOrchestrator implements IMarketingOrchestrator {
 
         // Handle Stage State / Cycle State updates
         if (result.cycleStateChange) {
+          const cycleChangeFencing = await this.buildCycleFencingContext(
+            currentCycle,
+            currentCycle.state,
+            options?.fencingContext,
+            options?.expectedLockEpoch
+          );
           currentCycle = await this.cycleRepo.updateCycleState(
             currentCycle.id,
             result.cycleStateChange,
             {
               ...updates,
               completedAt: result.cycleStateChange === 'COMPLETED' ? new Date().toISOString() : null,
-            }
+            },
+            cycleChangeFencing
           );
 
           if (
@@ -464,13 +936,7 @@ export class MarketingOrchestrator implements IMarketingOrchestrator {
               actorType: 'SYSTEM',
               actorId: 'marketing_orchestrator',
             });
-            const lockKey = this.computeScopeLockKey(
-              currentCycle.scope,
-              typeof currentCycle.metadata?.['workspaceId'] === 'string'
-                ? (currentCycle.metadata['workspaceId'] as string)
-                : undefined
-            );
-            await this.cycleRepo.releaseLock(lockKey, currentCycle.idempotencyKey);
+            await this.releaseCycleScopeLock(currentCycle, options);
           } else if (
             result.cycleStateChange === 'WAITING_FOR_APPROVAL' ||
             result.cycleStateChange === 'WAITING_FOR_DEPENDENCY'
@@ -484,21 +950,26 @@ export class MarketingOrchestrator implements IMarketingOrchestrator {
               actorId: 'marketing_orchestrator',
             });
             if (result.cycleStateChange === 'WAITING_FOR_DEPENDENCY') {
-              const lockKey = this.computeScopeLockKey(
-                currentCycle.scope,
-                typeof currentCycle.metadata?.['workspaceId'] === 'string'
-                  ? (currentCycle.metadata['workspaceId'] as string)
-                  : undefined
-              );
-              await this.cycleRepo.releaseLock(lockKey, currentCycle.idempotencyKey);
+              await this.releaseCycleScopeLock(currentCycle, options);
             }
           }
           break; // Stop running loop on state change
         } else if (result.nextStage) {
-          currentCycle = await this.cycleRepo.updateCycleState(currentCycle.id, 'RUNNING', {
-            ...updates,
-            currentStage: result.nextStage,
-          });
+          const cycleNextFencing = await this.buildCycleFencingContext(
+            currentCycle,
+            'RUNNING',
+            options?.fencingContext,
+            options?.expectedLockEpoch
+          );
+          currentCycle = await this.cycleRepo.updateCycleState(
+            currentCycle.id,
+            'RUNNING',
+            {
+              ...updates,
+              currentStage: result.nextStage,
+            },
+            cycleNextFencing
+          );
 
           await this.cycleRepo.recordEvent({
             cycleId: currentCycle.id,
@@ -514,28 +985,48 @@ export class MarketingOrchestrator implements IMarketingOrchestrator {
           }
         } else {
           // Terminal completion
-          currentCycle = await this.cycleRepo.updateCycleState(currentCycle.id, 'COMPLETED', {
-            ...updates,
-            completedAt: new Date().toISOString(),
-          });
-          const lockKey = this.computeScopeLockKey(
-            currentCycle.scope,
-            typeof currentCycle.metadata?.['workspaceId'] === 'string'
-              ? (currentCycle.metadata['workspaceId'] as string)
-              : undefined
+          const cycleCompleteFencing = await this.buildCycleFencingContext(
+            currentCycle,
+            'RUNNING',
+            options?.fencingContext,
+            options?.expectedLockEpoch
           );
-          await this.cycleRepo.releaseLock(lockKey, currentCycle.idempotencyKey);
+          currentCycle = await this.cycleRepo.updateCycleState(
+            currentCycle.id,
+            'COMPLETED',
+            {
+              ...updates,
+              completedAt: new Date().toISOString(),
+            },
+            cycleCompleteFencing
+          );
+          await this.releaseCycleScopeLock(currentCycle, options);
           break;
         }
       } catch (err: any) {
+        if (isFencingOrAbortError(err)) {
+          this.activeCycleLockEpochs.delete(currentCycle.id);
+          throw err;
+        }
+
         // Stage execution failed
         const isRetryable = err?.isRetryable !== false;
-        await this.cycleRepo.updateStage(stage.id, {
-          status: 'FAILED',
-          errorName: err?.name || 'Error',
-          errorMessage: err?.message || String(err),
-          isRetryable,
-        });
+        const stageErrFencing = await this.buildStageFencingContext(
+          currentCycle,
+          undefined,
+          options?.fencingContext,
+          options?.expectedLockEpoch
+        );
+        await this.cycleRepo.updateStage(
+          stage.id,
+          {
+            status: 'FAILED',
+            errorName: err?.name || 'Error',
+            errorMessage: err?.message || String(err),
+            isRetryable,
+          },
+          stageErrFencing
+        );
 
         await this.cycleRepo.recordEvent({
           cycleId: currentCycle.id,
@@ -547,17 +1038,22 @@ export class MarketingOrchestrator implements IMarketingOrchestrator {
           payload: { errorName: err?.name, errorMessage: err?.message },
         });
 
-        currentCycle = await this.cycleRepo.updateCycleState(currentCycle.id, 'FAILED', {
-          failureReason: `Stage "${stage.stageType}" failed: ${err?.message}`,
-        });
-
-        const lockKey = this.computeScopeLockKey(
-          currentCycle.scope,
-          typeof currentCycle.metadata?.['workspaceId'] === 'string'
-            ? (currentCycle.metadata['workspaceId'] as string)
-            : undefined
+        const cycleErrFencing = await this.buildCycleFencingContext(
+          currentCycle,
+          undefined,
+          options?.fencingContext,
+          options?.expectedLockEpoch
         );
-        await this.cycleRepo.releaseLock(lockKey, currentCycle.idempotencyKey);
+        currentCycle = await this.cycleRepo.updateCycleState(
+          currentCycle.id,
+          'FAILED',
+          {
+            failureReason: `Stage "${stage.stageType}" failed: ${err?.message}`,
+          },
+          cycleErrFencing
+        );
+
+        await this.releaseCycleScopeLock(currentCycle, options);
         break;
       }
     }
@@ -565,11 +1061,12 @@ export class MarketingOrchestrator implements IMarketingOrchestrator {
     return currentCycle;
   }
 
-  private computeScopeLockKey(scope: PolicyScope, workspaceId?: string): string {
-    const audience = scope.targetAudience || 'GLOBAL';
-    const channel = scope.channel || 'ALL';
-    return workspaceId
-      ? `lock_scope_${workspaceId}_${audience}_${channel}`
-      : `lock_scope_${audience}_${channel}`;
+  public computeScopeLockKey(scope: PolicyScope, workspaceId?: string): string {
+    if (workspaceId && workspaceId.trim().length > 0) {
+      const audience = scope.targetAudience || 'GLOBAL';
+      const channel = scope.channel || 'ALL';
+      return `lock_scope_${workspaceId.trim()}_${audience}_${channel}`;
+    }
+    return computeCanonicalScopeLockKey(scope);
   }
 }

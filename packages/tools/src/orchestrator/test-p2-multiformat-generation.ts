@@ -200,11 +200,11 @@ export async function runP2MultiFormatGenerationTests(): Promise<{
     const s3 = await h.cycleRepo.getStageByType(cycle.id, 'OPPORTUNITY_ANALYSIS');
     const s4 = await h.cycleRepo.getStageByType(cycle.id, 'CONTENT_STRATEGY');
     const opps = s3!.outputReferences['opportunities'] as any[];
-    await h.cycleRepo.updateStage(s3!.id, {
+    await h.cycleRepo.maintenanceUpdateStageUnfenced(s3!.id, {
       outputReferences: { opportunities: [{ ...opps[0], lifecycle: 'QUALIFIED' }] },
     });
     const strats = s4!.outputReferences['strategies'] as any[];
-    await h.cycleRepo.updateStage(s4!.id, {
+    await h.cycleRepo.maintenanceUpdateStageUnfenced(s4!.id, {
       outputReferences: {
         strategies: [
           {
@@ -245,7 +245,7 @@ export async function runP2MultiFormatGenerationTests(): Promise<{
 
     const s3 = await h.cycleRepo.getStageByType(cycle.id, 'OPPORTUNITY_ANALYSIS');
     const opps = s3!.outputReferences['opportunities'] as any[];
-    await h.cycleRepo.updateStage(s3!.id, {
+    await h.cycleRepo.maintenanceUpdateStageUnfenced(s3!.id, {
       outputReferences: {
         opportunities: [{ ...opps[0], risk: 'MEDIUM', lifecycle: 'QUALIFIED' }],
       },

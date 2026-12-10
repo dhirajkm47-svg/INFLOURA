@@ -405,15 +405,17 @@ export async function runExecutionGatewayTests(): Promise<{
     channel: 'INSTAGRAM',
   });
 
-  // Set lease that expired in the past
-  const job14 = await outboxRepo.getById(enqueue14.actionId);
-  if (!job14) throw new Error('Test 14 Failed: Event not found');
-  const payload14 = job14.payload as any;
-  payload14.lease = {
-    ownerId: 'dead_worker_999',
-    expiresAt: new Date(Date.now() - 10000).toISOString(), // expired 10s ago
-  };
-  await outboxRepo.updateEvent(enqueue14.actionId, { payload: payload14 });
+  // Simulate dead worker claiming with short lease that expires
+  const deadWorker = new ExecutionWorker(outboxRepo, registry, {
+    workerId: 'dead_worker_999',
+    leaseDurationMs: 10,
+    approvalRepo,
+  });
+  const deadClaim = await deadWorker.claimEligibleJob();
+  if (!deadClaim || deadClaim.id !== enqueue14.actionId) {
+    throw new Error('Test 14 Failed: Dead worker failed to claim initial job');
+  }
+  await new Promise((resolve) => setTimeout(resolve, 25));
 
   // Worker 2 should be able to recover and claim the expired job
   const recoveredJob14 = await worker2.claimEligibleJob();

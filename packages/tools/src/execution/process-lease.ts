@@ -54,6 +54,7 @@ export class DatabaseProcessLeaseManager {
 
   public isFenced: boolean = false;
   public isStopped: boolean = false;
+  private _leaseEpoch: number = 0;
   private heartbeatTimer: NodeJS.Timeout | null = null;
   private readonly abortControllers: Map<string, AbortController> = new Map();
 
@@ -77,85 +78,148 @@ export class DatabaseProcessLeaseManager {
     return this.identity.instanceId;
   }
 
+  public get leaseEpoch(): number {
+    return this._leaseEpoch;
+  }
+
   /**
    * Acquires the process lease. Throws DatabaseProcessConflictError if active lease held by another process.
+   * - Inserts new lease with lease_epoch = 1 if none exists.
+   * - Extends active lease without advancing lease_epoch if re-acquired by same instance.
+   * - Atomically takes over expired lease, incrementing lease_epoch exactly once.
    */
   public async acquire(): Promise<void> {
     const nowMs = Date.now();
     const now = new Date(nowMs).toISOString();
     const expiresAt = new Date(nowMs + this.leaseDurationMs).toISOString();
 
-    const stmt = this.sqlite.prepare(`
-      INSERT INTO worker_process_leases (
-        role, owner_instance_id, process_id, hostname,
-        lease_expires_at, created_at, updated_at
-      ) VALUES (
-        ?, ?, ?, ?,
-        ?, ?, ?
-      )
-      ON CONFLICT(role) DO UPDATE SET
-        owner_instance_id = CASE
-          WHEN worker_process_leases.lease_expires_at <= ? OR worker_process_leases.owner_instance_id = ?
-          THEN ?
-          ELSE worker_process_leases.owner_instance_id
-        END,
-        process_id = CASE
-          WHEN worker_process_leases.lease_expires_at <= ? OR worker_process_leases.owner_instance_id = ?
-          THEN ?
-          ELSE worker_process_leases.process_id
-        END,
-        hostname = CASE
-          WHEN worker_process_leases.lease_expires_at <= ? OR worker_process_leases.owner_instance_id = ?
-          THEN ?
-          ELSE worker_process_leases.hostname
-        END,
-        lease_expires_at = CASE
-          WHEN worker_process_leases.lease_expires_at <= ? OR worker_process_leases.owner_instance_id = ?
-          THEN ?
-          ELSE worker_process_leases.lease_expires_at
-        END,
-        updated_at = ?
-      WHERE worker_process_leases.role = ?
-        AND (worker_process_leases.lease_expires_at <= ? OR worker_process_leases.owner_instance_id = ?);
-    `);
-
-    const result = stmt.run(
-      this.role,
-      this.identity.instanceId,
-      this.identity.processId,
-      this.identity.hostname,
-      expiresAt,
-      now,
-      now,
-      // ON CONFLICT parameters:
-      now, this.identity.instanceId, this.identity.instanceId,
-      now, this.identity.instanceId, this.identity.processId,
-      now, this.identity.instanceId, this.identity.hostname,
-      now, this.identity.instanceId, expiresAt,
-      now,
-      // WHERE conditions:
-      this.role,
-      now, this.identity.instanceId
-    );
-
-    if (result.changes === 0) {
+    const acquireTx = this.sqlite.transaction(() => {
       const selectStmt = this.sqlite.prepare(`
-        SELECT owner_instance_id, process_id, hostname, lease_expires_at
+        SELECT owner_instance_id, process_id, hostname, lease_epoch, lease_expires_at
         FROM worker_process_leases
         WHERE role = ?
       `);
-      const row = selectStmt.get(this.role) as any;
-      const currentHolder = row
-        ? {
+      const row = selectStmt.get(this.role) as {
+        owner_instance_id: string;
+        process_id: number;
+        hostname: string;
+        lease_epoch: number;
+        lease_expires_at: string;
+      } | undefined;
+
+      // 1. Initial acquisition (no existing row for this role)
+      if (!row) {
+        const insertStmt = this.sqlite.prepare(`
+          INSERT INTO worker_process_leases (
+            role, owner_instance_id, process_id, hostname,
+            lease_epoch, lease_expires_at, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, 1, ?, ?, ?)
+        `);
+        insertStmt.run(
+          this.role,
+          this.identity.instanceId,
+          this.identity.processId,
+          this.identity.hostname,
+          expiresAt,
+          now,
+          now
+        );
+        this._leaseEpoch = 1;
+        return;
+      }
+
+      const expiresAtMs = new Date(row.lease_expires_at).getTime();
+      const isUnexpired = expiresAtMs > nowMs;
+
+      // 2. Conflict: unexpired lease actively held by another process instance
+      if (isUnexpired && row.owner_instance_id !== this.identity.instanceId) {
+        const currentHolder = {
+          ownerInstanceId: row.owner_instance_id,
+          processId: row.process_id,
+          hostname: row.hostname,
+          leaseExpiresAt: row.lease_expires_at,
+        };
+        throw new DatabaseProcessConflictError(this.role, currentHolder);
+      }
+
+      // 3. Same instance re-acquiring / extending active lease (preserves lease_epoch)
+      if (isUnexpired && row.owner_instance_id === this.identity.instanceId) {
+        const updateStmt = this.sqlite.prepare(`
+          UPDATE worker_process_leases
+          SET process_id = ?,
+              hostname = ?,
+              lease_expires_at = ?,
+              updated_at = ?
+          WHERE role = ?
+            AND owner_instance_id = ?
+            AND lease_epoch = ?
+        `);
+        const result = updateStmt.run(
+          this.identity.processId,
+          this.identity.hostname,
+          expiresAt,
+          now,
+          this.role,
+          this.identity.instanceId,
+          row.lease_epoch
+        );
+        if (result.changes === 0) {
+          throw new DatabaseProcessConflictError(this.role, {
             ownerInstanceId: row.owner_instance_id,
             processId: row.process_id,
             hostname: row.hostname,
             leaseExpiresAt: row.lease_expires_at,
-          }
-        : null;
+          });
+        }
+        this._leaseEpoch = row.lease_epoch;
+        return;
+      }
 
-      throw new DatabaseProcessConflictError(this.role, currentHolder);
-    }
+      // 4. Expired takeover: lease expired or tombstoned by previous release
+      // Advances lease_epoch exactly once
+      const targetEpoch = (row.lease_epoch ?? 0) + 1;
+      const takeoverStmt = this.sqlite.prepare(`
+        UPDATE worker_process_leases
+        SET owner_instance_id = ?,
+            process_id = ?,
+            hostname = ?,
+            lease_epoch = ?,
+            lease_expires_at = ?,
+            updated_at = ?
+        WHERE role = ?
+          AND lease_epoch = ?
+          AND lease_expires_at <= ?
+      `);
+      const takeoverRes = takeoverStmt.run(
+        this.identity.instanceId,
+        this.identity.processId,
+        this.identity.hostname,
+        targetEpoch,
+        expiresAt,
+        now,
+        this.role,
+        row.lease_epoch,
+        row.lease_expires_at
+      );
+
+      if (takeoverRes.changes === 0) {
+        // Lost race to concurrent takeover attempt
+        const freshRow = selectStmt.get(this.role) as any;
+        const currentHolder = freshRow
+          ? {
+              ownerInstanceId: freshRow.owner_instance_id,
+              processId: freshRow.process_id,
+              hostname: freshRow.hostname,
+              leaseExpiresAt: freshRow.lease_expires_at,
+            }
+          : null;
+        throw new DatabaseProcessConflictError(this.role, currentHolder);
+      }
+
+      this._leaseEpoch = targetEpoch;
+    });
+
+    acquireTx.immediate();
 
     this.isFenced = false;
     this.isStopped = false;
@@ -163,7 +227,8 @@ export class DatabaseProcessLeaseManager {
   }
 
   /**
-   * Strictly conditional lease renewal. Fences immediately if unrenewed or owned by successor.
+   * Strictly conditional lease renewal. Fences immediately if unrenewed, superseded, or expired.
+   * Never increments lease_epoch.
    */
   public async renew(): Promise<boolean> {
     if (this.isStopped || this.isFenced) {
@@ -180,6 +245,7 @@ export class DatabaseProcessLeaseManager {
           updated_at = ?
       WHERE role = ?
         AND owner_instance_id = ?
+        AND lease_epoch = ?
         AND lease_expires_at > ?;
     `);
 
@@ -188,11 +254,12 @@ export class DatabaseProcessLeaseManager {
       now,
       this.role,
       this.identity.instanceId,
+      this._leaseEpoch,
       now
     );
 
     if (result.changes === 0) {
-      // Lease lost or expired before renewal
+      // Lease lost, expired, or superseded before renewal
       this.handleFencing();
       return false;
     }
@@ -202,6 +269,8 @@ export class DatabaseProcessLeaseManager {
 
   /**
    * Strictly conditional lease release on clean shutdown.
+   * Tombstones the lease by expiring it (lease_expires_at = now) without deleting the row,
+   * preserving monotonic lease_epoch continuity.
    */
   public async release(): Promise<boolean> {
     this.stopHeartbeat();
@@ -209,13 +278,24 @@ export class DatabaseProcessLeaseManager {
 
     const now = new Date().toISOString();
     const stmt = this.sqlite.prepare(`
-      DELETE FROM worker_process_leases
+      UPDATE worker_process_leases
+      SET lease_expires_at = ?,
+          updated_at = ?
       WHERE role = ?
         AND owner_instance_id = ?
+        AND lease_epoch = ?
         AND lease_expires_at > ?;
     `);
 
-    const result = stmt.run(this.role, this.identity.instanceId, now);
+    const result = stmt.run(
+      now, // Tombstone: sets lease_expires_at to current timestamp
+      now,
+      this.role,
+      this.identity.instanceId,
+      this._leaseEpoch,
+      now
+    );
+
     return result.changes === 1;
   }
 

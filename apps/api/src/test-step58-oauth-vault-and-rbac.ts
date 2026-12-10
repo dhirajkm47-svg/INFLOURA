@@ -5,14 +5,14 @@ import {
   serializeCanonicalAad,
   buildVaultTokenAad,
   buildPkceVerifierAad,
-  AuthenticationTagMismatchError,
+  OAuthVaultAuthenticationTagMismatchError,
   MasterKeyMissingError,
   CryptographicInvariantError,
 } from '../../../packages/tools/src/crypto/index.js';
 import {
   createDatabaseClient,
-  oauthCredentials,
-  oauthFlowSessions,
+  oauthVaultCredentials,
+  oauthVaultFlowSessions,
 } from '@infloura/database';
 import {
   DefaultWorkspaceAuthorizationService,
@@ -110,7 +110,7 @@ export async function runOAuthVaultAndRbacTests(): Promise<{
 
     assert.throws(
       () => cipher.decrypt(tamperedBundle, aad),
-      (err) => err instanceof AuthenticationTagMismatchError,
+      (err) => err instanceof OAuthVaultAuthenticationTagMismatchError,
       'Tampered ciphertext must be rejected by GCM tag validation'
     );
     assertionsPassed++;
@@ -141,7 +141,7 @@ export async function runOAuthVaultAndRbacTests(): Promise<{
     // Attacker attempts to transplant ciphertext into workspace_attacker context
     assert.throws(
       () => cipher.decrypt(bundle, aadWorkspaceB),
-      (err) => err instanceof AuthenticationTagMismatchError,
+      (err) => err instanceof OAuthVaultAuthenticationTagMismatchError,
       'Transplanted ciphertext must fail closed when decrypted with different workspace AAD'
     );
     assertionsPassed++;
@@ -172,7 +172,7 @@ export async function runOAuthVaultAndRbacTests(): Promise<{
     // Attacker attempts to decrypt refresh token as access token
     assert.throws(
       () => cipher.decrypt(bundle, aadAccessToken),
-      (err) => err instanceof AuthenticationTagMismatchError,
+      (err) => err instanceof OAuthVaultAuthenticationTagMismatchError,
       'Token purpose mismatch must trigger authentication tag verification failure'
     );
     assertionsPassed++;
@@ -283,7 +283,7 @@ export async function runOAuthVaultAndRbacTests(): Promise<{
     const instance = createDatabaseClient({ dbPath: ':memory:' });
     const { db, sqlite } = instance;
     sqlite.exec(`
-      CREATE TABLE oauth_credentials (
+      CREATE TABLE oauth_vault_credentials (
         id TEXT PRIMARY KEY,
         workspace_id TEXT NOT NULL,
         platform TEXT NOT NULL,
@@ -312,9 +312,9 @@ export async function runOAuthVaultAndRbacTests(): Promise<{
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
       );
-      CREATE UNIQUE INDEX oauth_creds_ws_platform_account_uniq_idx ON oauth_credentials(workspace_id, platform, account_reference);
+      CREATE UNIQUE INDEX oauth_vault_creds_ws_platform_account_uniq_idx ON oauth_vault_credentials(workspace_id, platform, account_reference);
 
-      CREATE TABLE oauth_flow_sessions (
+      CREATE TABLE oauth_vault_flow_sessions (
         state_token TEXT PRIMARY KEY,
         workspace_id TEXT NOT NULL,
         principal_subject TEXT NOT NULL,
@@ -333,7 +333,7 @@ export async function runOAuthVaultAndRbacTests(): Promise<{
     `);
 
     // Insert sample credential
-    await db.insert(oauthCredentials).values({
+    await db.insert(oauthVaultCredentials).values({
       id: 'creds_test_1',
       workspaceId: 'ws_drizzle',
       platform: 'YOUTUBE',
@@ -354,7 +354,7 @@ export async function runOAuthVaultAndRbacTests(): Promise<{
       updatedAt: new Date().toISOString(),
     });
 
-    const rows = sqlite.prepare('SELECT * FROM oauth_credentials WHERE id = ?').all('creds_test_1') as any[];
+    const rows = sqlite.prepare('SELECT * FROM oauth_vault_credentials WHERE id = ?').all('creds_test_1') as any[];
     assert.strictEqual(rows.length, 1);
     assert.strictEqual(rows[0]?.workspace_id, 'ws_drizzle');
     assert.strictEqual(rows[0]?.platform, 'YOUTUBE');
@@ -362,7 +362,7 @@ export async function runOAuthVaultAndRbacTests(): Promise<{
     assert.deepStrictEqual(parsedScopes, ['https://www.googleapis.com/auth/youtube.upload']);
 
     // Insert sample OAuth flow session
-    await db.insert(oauthFlowSessions).values({
+    await db.insert(oauthVaultFlowSessions).values({
       stateToken: 'state_session_001',
       workspaceId: 'ws_drizzle',
       principalSubject: 'user_dev_001',
@@ -378,7 +378,7 @@ export async function runOAuthVaultAndRbacTests(): Promise<{
       createdAt: new Date().toISOString(),
     });
 
-    const sessionRows = sqlite.prepare('SELECT * FROM oauth_flow_sessions WHERE state_token = ?').all('state_session_001') as any[];
+    const sessionRows = sqlite.prepare('SELECT * FROM oauth_vault_flow_sessions WHERE state_token = ?').all('state_session_001') as any[];
     assert.strictEqual(sessionRows.length, 1);
     assert.strictEqual(sessionRows[0]?.state_token, 'state_session_001');
     assert.strictEqual(sessionRows[0]?.principal_subject, 'user_dev_001');
@@ -392,7 +392,7 @@ export async function runOAuthVaultAndRbacTests(): Promise<{
     const instance = createDatabaseClient({ dbPath: ':memory:' });
     const { db, sqlite } = instance;
     sqlite.exec(`
-      CREATE TABLE oauth_credentials (
+      CREATE TABLE oauth_vault_credentials (
         id TEXT PRIMARY KEY,
         workspace_id TEXT NOT NULL,
         platform TEXT NOT NULL,
@@ -421,10 +421,10 @@ export async function runOAuthVaultAndRbacTests(): Promise<{
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
       );
-      CREATE UNIQUE INDEX oauth_creds_ws_platform_account_uniq_idx ON oauth_credentials(workspace_id, platform, account_reference);
+      CREATE UNIQUE INDEX oauth_vault_creds_ws_platform_account_uniq_idx ON oauth_vault_credentials(workspace_id, platform, account_reference);
     `);
 
-    await db.insert(oauthCredentials).values({
+    await db.insert(oauthVaultCredentials).values({
       id: 'cred_dup_1',
       workspaceId: 'ws_shared',
       platform: 'LINKEDIN',
@@ -443,7 +443,7 @@ export async function runOAuthVaultAndRbacTests(): Promise<{
 
     let duplicateThrew = false;
     try {
-      await db.insert(oauthCredentials).values({
+      await db.insert(oauthVaultCredentials).values({
         id: 'cred_dup_2',
         workspaceId: 'ws_shared',
         platform: 'LINKEDIN',

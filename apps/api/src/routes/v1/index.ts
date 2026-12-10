@@ -19,6 +19,7 @@ import { workerRoutes } from './worker.js';
 import { mediaRoutes } from './media.js';
 import { videoProjectRoutes, type VideoProjectRoutesOptions } from './video-projects.js';
 import { mediaAssetRoutes, type MediaAssetRoutesOptions } from './media-assets.js';
+import { socialRoutes, type SocialRoutesOptions } from './social.js';
 
 export interface V1RoutesOptions {
   workspaceAuthService?: IWorkspaceAuthorizationService | undefined;
@@ -26,6 +27,7 @@ export interface V1RoutesOptions {
   videoProjects?: VideoProjectRoutesOptions | undefined;
   mediaAssets?: MediaAssetRoutesOptions | undefined;
   managedMediaDir?: string | undefined;
+  socialOptions?: SocialRoutesOptions | undefined;
 }
 
 export const v1Routes = (
@@ -125,6 +127,9 @@ export const v1Routes = (
         managedMediaDir: options?.mediaAssets?.managedMediaDir ?? options?.managedMediaDir,
       })
     );
+
+    // 11. Step 5D Phase 2 Fastify OAuth Routes (YouTube & LinkedIn)
+    await fastify.register(socialRoutes(contextOrRepos, authenticator, options?.socialOptions));
   };
 };
 

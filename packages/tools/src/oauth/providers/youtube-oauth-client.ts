@@ -9,7 +9,7 @@ import type {
 } from '../provider-client.interface.js';
 import { OAuthProviderPayloadError } from '../provider-client.interface.js';
 
-export class YouTubeOAuthClient implements IOAuthProviderClient {
+export class OAuthVaultYouTubeClient implements IOAuthProviderClient {
   public readonly platform = 'YOUTUBE' as const;
 
   constructor(private readonly customFetch: typeof fetch = fetch) {}

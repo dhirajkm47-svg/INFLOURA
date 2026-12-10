@@ -17,10 +17,10 @@ export class MasterKeyMissingError extends Error {
   }
 }
 
-export class AuthenticationTagMismatchError extends Error {
+export class OAuthVaultAuthenticationTagMismatchError extends Error {
   constructor() {
     super('Cryptographic Failure: Authentication tag mismatch, context corruption, or invalid ciphertext.');
-    this.name = 'AuthenticationTagMismatchError';
+    this.name = 'OAuthVaultAuthenticationTagMismatchError';
   }
 }
 
@@ -137,7 +137,7 @@ export class VaultCipher {
     try {
       return Buffer.concat([decipher.update(ciphertextBuf), decipher.final()]);
     } catch {
-      throw new AuthenticationTagMismatchError();
+      throw new OAuthVaultAuthenticationTagMismatchError();
     }
   }
 

@@ -25,7 +25,12 @@ import { TrendIntelligenceEngine } from '../trend-intelligence/index.js';
 import { MarketingOpportunityEngine } from '../opportunity-engine/index.js';
 import { ContentStrategyEngine } from '../content-strategy/index.js';
 import { ContentGenerationEngine, MockContentGenerationProvider } from '../content-generation/index.js';
-import { ORDERED_CYCLE_STAGES } from '@infloura/schemas';
+import {
+  ORDERED_CYCLE_STAGES,
+  StrategySelectionRationaleSchema,
+  STATIC_INSTAFLOW_BRAND_PROFILE,
+} from '@infloura/schemas';
+import { runStrategyArbitratorTests } from '../content-strategy/test-strategy-arbitrator.js';
 
 export async function runOrchestratorTests(): Promise<{
   success: boolean;
@@ -37,6 +42,7 @@ export async function runOrchestratorTests(): Promise<{
   function createTestHarness(overrides?: {
     contentStrategyEngine?: any;
     contentGenerationEngine?: any;
+    brandMemoryRepo?: any;
   }) {
     const cycleRepo = new InMemoryCycleRepository();
     const approvalRepo = new InMemoryApprovalRepository();
@@ -88,6 +94,7 @@ export async function runOrchestratorTests(): Promise<{
       experimentRepo,
       optimizationEngine,
       policyRegistry,
+      brandMemoryRepo: overrides?.brandMemoryRepo,
     });
 
     return {
@@ -515,7 +522,7 @@ export async function runOrchestratorTests(): Promise<{
   if (!stage1_26) {
     throw new Error('Test 26 Setup Failed: Stage 1 checkpoint not found');
   }
-  await h26.cycleRepo.updateStage(stage1_26.id, {
+  await h26.cycleRepo.maintenanceUpdateStageUnfenced!(stage1_26.id, {
     outputReferences: {
       researchResult: { evidence: [] }, // Corrupted: empty evidence array
     },
@@ -623,7 +630,7 @@ export async function runOrchestratorTests(): Promise<{
 
   // Corrupt Stage 2 output references
   const stage2_32 = await h32.cycleRepo.getStageByType(cycle32.id, 'TREND_ANALYSIS');
-  await h32.cycleRepo.updateStage(stage2_32!.id, {
+  await h32.cycleRepo.maintenanceUpdateStageUnfenced!(stage2_32!.id, {
     outputReferences: {
       trendSignals: [], // Corrupted: empty trendSignals array
     },
@@ -651,7 +658,7 @@ export async function runOrchestratorTests(): Promise<{
 
   // Corrupt Stage 3 output
   const stage3_33 = await h33.cycleRepo.getStageByType(cycle33.id, 'OPPORTUNITY_ANALYSIS');
-  await h33.cycleRepo.updateStage(stage3_33!.id, {
+  await h33.cycleRepo.maintenanceUpdateStageUnfenced!(stage3_33!.id, {
     outputReferences: {
       opportunities: [], // Corrupted: empty opportunities
     },
@@ -679,7 +686,7 @@ export async function runOrchestratorTests(): Promise<{
 
   // Corrupt Stage 4 output
   const stage4_34 = await h34.cycleRepo.getStageByType(cycle34.id, 'CONTENT_STRATEGY');
-  await h34.cycleRepo.updateStage(stage4_34!.id, {
+  await h34.cycleRepo.maintenanceUpdateStageUnfenced!(stage4_34!.id, {
     outputReferences: {
       strategies: [], // Corrupted: empty strategies
     },
@@ -732,7 +739,7 @@ export async function runOrchestratorTests(): Promise<{
 
   const stage4_36 = await h36.cycleRepo.getStageByType(cycle36.id, 'CONTENT_STRATEGY');
   const validStrat36 = (stage4_36!.outputReferences!.strategies as any[])[0];
-  await h36.cycleRepo.updateStage(stage4_36!.id, {
+  await h36.cycleRepo.maintenanceUpdateStageUnfenced!(stage4_36!.id, {
     outputReferences: {
       strategies: [{ ...validStrat36, status: 'MONITOR_ONLY' }],
       strategyPlanId: null,
@@ -761,7 +768,7 @@ export async function runOrchestratorTests(): Promise<{
 
   const stage4_37 = await h37.cycleRepo.getStageByType(cycle37.id, 'CONTENT_STRATEGY');
   const validStrat37 = (stage4_37!.outputReferences!.strategies as any[])[0];
-  await h37.cycleRepo.updateStage(stage4_37!.id, {
+  await h37.cycleRepo.maintenanceUpdateStageUnfenced!(stage4_37!.id, {
     outputReferences: {
       strategies: [validStrat37, null],
       strategyPlanId: validStrat37.id,
@@ -789,7 +796,7 @@ export async function runOrchestratorTests(): Promise<{
   await h38.orchestrator.resumeCycle({ cycleId: cycle38.id, executionMode: 'STEP_BY_STEP' }); // Stage 4
 
   const stage3_38 = await h38.cycleRepo.getStageByType(cycle38.id, 'OPPORTUNITY_ANALYSIS');
-  await h38.cycleRepo.updateStage(stage3_38!.id, {
+  await h38.cycleRepo.maintenanceUpdateStageUnfenced!(stage3_38!.id, {
     status: 'RUNNING',
   });
 
@@ -815,7 +822,7 @@ export async function runOrchestratorTests(): Promise<{
 
   const stage3_39 = await h39.cycleRepo.getStageByType(cycle39.id, 'OPPORTUNITY_ANALYSIS');
   const opps39 = stage3_39!.outputReferences!.opportunities as any[];
-  await h39.cycleRepo.updateStage(stage3_39!.id, {
+  await h39.cycleRepo.maintenanceUpdateStageUnfenced!(stage3_39!.id, {
     outputReferences: {
       opportunities: [{ ...opps39[0], risk: 'HIGH', warnings: ['Sensitive crisis topic restriction'] }],
     },
@@ -843,7 +850,7 @@ export async function runOrchestratorTests(): Promise<{
 
   const stage3_40 = await h40.cycleRepo.getStageByType(cycle40.id, 'OPPORTUNITY_ANALYSIS');
   const opps40 = stage3_40!.outputReferences!.opportunities as any[];
-  await h40.cycleRepo.updateStage(stage3_40!.id, {
+  await h40.cycleRepo.maintenanceUpdateStageUnfenced!(stage3_40!.id, {
     outputReferences: {
       opportunities: [{ ...opps40[0], lifecycle: 'QUALIFIED' }],
     },
@@ -873,7 +880,7 @@ export async function runOrchestratorTests(): Promise<{
   const origStrat41 = (stage4_41!.outputReferences!.strategies as any[])[0];
   const monitorStrat41 = { ...origStrat41, id: 'strat_monitor_041', status: 'MONITOR_ONLY' };
   const approvedStrat41 = { ...origStrat41, id: 'strat_approved_041', status: 'APPROVED_FOR_DRAFTING' };
-  await h41.cycleRepo.updateStage(stage4_41!.id, {
+  await h41.cycleRepo.maintenanceUpdateStageUnfenced!(stage4_41!.id, {
     outputReferences: {
       strategies: [monitorStrat41, approvedStrat41],
       strategyPlanId: approvedStrat41.id,
@@ -983,7 +990,7 @@ export async function runOrchestratorTests(): Promise<{
     executionMode: 'STEP_BY_STEP',
   });
   // Simulate pre-existing stale strategyPlanId on the parent cycle
-  await h45.cycleRepo.updateCycleState(cycle45.id, cycle45.state, {
+  await h45.cycleRepo.maintenanceUpdateCycleStateUnfenced!(cycle45.id, cycle45.state, {
     strategyPlanId: 'strat_stale_pre_existing_id',
   });
 
@@ -1017,7 +1024,7 @@ export async function runOrchestratorTests(): Promise<{
 
   const stage3_46 = await h46.cycleRepo.getStageByType(cycle46.id, 'OPPORTUNITY_ANALYSIS');
   const validOpp46 = (stage3_46!.outputReferences!.opportunities as any[])[0];
-  await h46.cycleRepo.updateStage(stage3_46!.id, {
+  await h46.cycleRepo.maintenanceUpdateStageUnfenced!(stage3_46!.id, {
     outputReferences: {
       opportunities: [validOpp46, null], // Malformed non-object opportunity at index 1
     },
@@ -1030,10 +1037,233 @@ export async function runOrchestratorTests(): Promise<{
   }
   testsPassed++;
 
+  // ----------------------------------------------------
+  // Test 47: Stage 5 Selection Rationale Output & Schema Validation
+  // ----------------------------------------------------
+  const h47 = createTestHarness();
+  const cycle47 = await h47.orchestrator.startCycle({
+    triggerType: 'SCHEDULED_CRON',
+    scope: { channel: 'INSTAGRAM', targetAudience: 'CREATORS' },
+    executionMode: 'STEP_BY_STEP',
+  });
+  await h47.orchestrator.resumeCycle({ cycleId: cycle47.id, executionMode: 'STEP_BY_STEP' }); // Stage 2
+  await h47.orchestrator.resumeCycle({ cycleId: cycle47.id, executionMode: 'STEP_BY_STEP' }); // Stage 3
+  await h47.orchestrator.resumeCycle({ cycleId: cycle47.id, executionMode: 'STEP_BY_STEP' }); // Stage 4
+  await h47.orchestrator.resumeCycle({ cycleId: cycle47.id, executionMode: 'STEP_BY_STEP' }); // Stage 5
+
+  const stage5_47 = await h47.cycleRepo.getStageByType(cycle47.id, 'CONTENT_GENERATION');
+  if (!stage5_47 || stage5_47.status !== 'COMPLETED' || !stage5_47.outputReferences?.strategySelectionRationale) {
+    throw new Error('Test 47 Failed: Stage 5 missing strategySelectionRationale in outputReferences');
+  }
+
+  const rationale47 = stage5_47.outputReferences.strategySelectionRationale as any;
+  const parseResult47 = StrategySelectionRationaleSchema.safeParse(rationale47);
+  if (!parseResult47.success) {
+    throw new Error(`Test 47 Failed: strategySelectionRationale failed schema validation: ${JSON.stringify(parseResult47.error)}`);
+  }
+  if (!rationale47.selectedStrategyId || typeof rationale47.selectedScore !== 'number') {
+    throw new Error(`Test 47 Failed: Rationale missing selectedStrategyId or selectedScore: ${JSON.stringify(rationale47)}`);
+  }
+  if (rationale47.candidates.length === 0 || rationale47.evaluatedCandidateCount === 0) {
+    throw new Error('Test 47 Failed: Evaluated candidate records missing from rationale');
+  }
+  testsPassed++;
+
+  // ----------------------------------------------------
+  // Test 48: Deterministic Strategy Arbitration (Highest Score Wins over Array Index 0)
+  // ----------------------------------------------------
+  const h48 = createTestHarness();
+  const cycle48 = await h48.orchestrator.startCycle({
+    triggerType: 'SCHEDULED_CRON',
+    scope: { channel: 'INSTAGRAM', targetAudience: 'CREATORS' },
+    executionMode: 'STEP_BY_STEP',
+  });
+  await h48.orchestrator.resumeCycle({ cycleId: cycle48.id, executionMode: 'STEP_BY_STEP' }); // Stage 2
+  await h48.orchestrator.resumeCycle({ cycleId: cycle48.id, executionMode: 'STEP_BY_STEP' }); // Stage 3
+  await h48.orchestrator.resumeCycle({ cycleId: cycle48.id, executionMode: 'STEP_BY_STEP' }); // Stage 4
+
+  const stage4_48 = await h48.cycleRepo.getStageByType(cycle48.id, 'CONTENT_STRATEGY');
+  const baseStrat48 = (stage4_48!.outputReferences!.strategies as any[])[0];
+
+  const lowerScoreStrat = {
+    ...baseStrat48,
+    id: 'strat_first_in_array_lower',
+    status: 'APPROVED_FOR_DRAFTING',
+    scoring: { ...(baseStrat48.scoring || {}), totalScore: 72.0 },
+    warnings: [],
+  };
+  const higherScoreStrat = {
+    ...baseStrat48,
+    id: 'strat_second_in_array_higher',
+    status: 'APPROVED_FOR_DRAFTING',
+    scoring: { ...(baseStrat48.scoring || {}), totalScore: 94.5 },
+    warnings: [],
+  };
+
+  await h48.cycleRepo.maintenanceUpdateStageUnfenced!(stage4_48!.id, {
+    outputReferences: {
+      ...stage4_48!.outputReferences,
+      strategies: [lowerScoreStrat, higherScoreStrat],
+    },
+  });
+
+  const resCycle48 = await h48.orchestrator.resumeCycle({ cycleId: cycle48.id, executionMode: 'STEP_BY_STEP' }); // Stage 5
+  const stage5_48 = await h48.cycleRepo.getStageByType(cycle48.id, 'CONTENT_GENERATION');
+  if (!stage5_48 || stage5_48.status !== 'COMPLETED') {
+    throw new Error(`Test 48 failed to complete Stage 5: cycle=${resCycle48.state}, stage=${stage5_48?.status}, error=${stage5_48?.errorMessage}`);
+  }
+  const rationale48 = stage5_48?.outputReferences?.strategySelectionRationale as any;
+
+  if (rationale48?.selectedStrategyId !== 'strat_second_in_array_higher' || rationale48?.selectedScore !== 94.5) {
+    throw new Error(`Test 48 Failed: Expected strat_second_in_array_higher (score 94.5) to win, got ${JSON.stringify(rationale48)}`);
+  }
+  testsPassed++;
+
+  // ----------------------------------------------------
+  // Test 49: Persona-Aware Strategy Routing (Viable Alternative with Persona Wins)
+  // ----------------------------------------------------
+  const mockBrandRepo49: any = {
+    getBrandProfile: async (id: string) => ({
+      ...STATIC_INSTAFLOW_BRAND_PROFILE,
+      id,
+      brandName: 'Brand 49',
+      primaryValueProp: 'Automation',
+    }),
+    getDefaultBrandProfile: async () => ({
+      ...STATIC_INSTAFLOW_BRAND_PROFILE,
+      id: 'brand_instaflow_default',
+      brandName: 'InstaFlow',
+      primaryValueProp: 'Default',
+    }),
+    getAudiencePersona: async (_brandId: string, audienceKey: string) => {
+      if (audienceKey === 'COACHES_CONSULTANTS') {
+        return {
+          id: 'persona_coach_49',
+          brandId: 'brand_instaflow_default',
+          audienceKey: 'COACHES_CONSULTANTS',
+          personaName: 'Coach Persona',
+          painPoints: ['Client acquisition'],
+          primaryGoals: ['Scale business'],
+        };
+      }
+      return null;
+    },
+    listAudiencePersonas: async (brandId: string) => [
+      {
+        id: 'persona_coach_49',
+        brandId,
+        audienceKey: 'COACHES_CONSULTANTS',
+        personaName: 'Coach Persona',
+        painPoints: ['Client acquisition'],
+        primaryGoals: ['Scale business'],
+      },
+    ],
+  };
+
+  const h49 = createTestHarness({ brandMemoryRepo: mockBrandRepo49 });
+  const cycle49 = await h49.orchestrator.startCycle({
+    triggerType: 'SCHEDULED_CRON',
+    scope: { channel: 'INSTAGRAM', targetAudience: 'CREATORS' },
+    metadata: { requirePersona: true },
+    executionMode: 'STEP_BY_STEP',
+  });
+  await h49.orchestrator.resumeCycle({ cycleId: cycle49.id, executionMode: 'STEP_BY_STEP' }); // Stage 2
+  await h49.orchestrator.resumeCycle({ cycleId: cycle49.id, executionMode: 'STEP_BY_STEP' }); // Stage 3
+  await h49.orchestrator.resumeCycle({ cycleId: cycle49.id, executionMode: 'STEP_BY_STEP' }); // Stage 4
+
+  const stage4_49 = await h49.cycleRepo.getStageByType(cycle49.id, 'CONTENT_STRATEGY');
+  const baseStrat49 = (stage4_49!.outputReferences!.strategies as any[])[0];
+
+  const creatorStratNoPersona = {
+    ...baseStrat49,
+    id: 'strat_creators_no_persona',
+    targetAudience: 'CREATORS',
+    status: 'APPROVED_FOR_DRAFTING',
+    scoring: { ...(baseStrat49.scoring || {}), totalScore: 98.0 },
+    warnings: [],
+  };
+  const coachStratWithPersona = {
+    ...baseStrat49,
+    id: 'strat_coaches_with_persona',
+    targetAudience: 'COACHES_CONSULTANTS',
+    status: 'APPROVED_FOR_DRAFTING',
+    scoring: { ...(baseStrat49.scoring || {}), totalScore: 82.0 },
+    warnings: [],
+  };
+
+  await h49.cycleRepo.maintenanceUpdateStageUnfenced!(stage4_49!.id, {
+    outputReferences: {
+      ...stage4_49!.outputReferences,
+      strategies: [creatorStratNoPersona, coachStratWithPersona],
+    },
+  });
+
+  await h49.orchestrator.resumeCycle({ cycleId: cycle49.id, executionMode: 'STEP_BY_STEP' }); // Stage 5
+  const stage5_49 = await h49.cycleRepo.getStageByType(cycle49.id, 'CONTENT_GENERATION');
+  const rationale49 = stage5_49?.outputReferences?.strategySelectionRationale as any;
+
+  if (rationale49?.selectedStrategyId !== 'strat_coaches_with_persona' || rationale49?.selectedScore !== 82.0) {
+    throw new Error(`Test 49 Failed: Expected strat_coaches_with_persona to win when CREATORS lacks persona, got ${JSON.stringify(rationale49)}`);
+  }
+  const creatorsRecord = rationale49.candidates.find((c: any) => c.strategyId === 'strat_creators_no_persona');
+  if (creatorsRecord?.disqualificationReason !== 'REQUIRED_PERSONA_UNAVAILABLE') {
+    throw new Error(`Test 49 Failed: Disqualification reason should be REQUIRED_PERSONA_UNAVAILABLE, got ${creatorsRecord?.disqualificationReason}`);
+  }
+  testsPassed++;
+
+  // ----------------------------------------------------
+  // Test 50: Fail-Closed on Zero Viable Candidates
+  // ----------------------------------------------------
+  const h50 = createTestHarness();
+  const cycle50 = await h50.orchestrator.startCycle({
+    triggerType: 'SCHEDULED_CRON',
+    scope: { channel: 'INSTAGRAM', targetAudience: 'CREATORS' },
+    executionMode: 'STEP_BY_STEP',
+  });
+  await h50.orchestrator.resumeCycle({ cycleId: cycle50.id, executionMode: 'STEP_BY_STEP' }); // Stage 2
+  await h50.orchestrator.resumeCycle({ cycleId: cycle50.id, executionMode: 'STEP_BY_STEP' }); // Stage 3
+  await h50.orchestrator.resumeCycle({ cycleId: cycle50.id, executionMode: 'STEP_BY_STEP' }); // Stage 4
+
+  const stage4_50 = await h50.cycleRepo.getStageByType(cycle50.id, 'CONTENT_STRATEGY');
+  const baseStrat50 = (stage4_50!.outputReferences!.strategies as any[])[0];
+
+  const disqualifiedStrat = {
+    ...baseStrat50,
+    id: 'strat_all_rejected',
+    status: 'REJECTED',
+    scoring: { ...(baseStrat50.scoring || {}), totalScore: 80.0 },
+    warnings: [],
+  };
+
+  await h50.cycleRepo.maintenanceUpdateStageUnfenced!(stage4_50!.id, {
+    outputReferences: {
+      ...stage4_50!.outputReferences,
+      strategies: [disqualifiedStrat],
+    },
+  });
+
+  const failedCycle50 = await h50.orchestrator.resumeCycle({ cycleId: cycle50.id });
+  const stage5_50 = await h50.cycleRepo.getStageByType(cycle50.id, 'CONTENT_GENERATION');
+
+  if (failedCycle50.state !== 'FAILED' || stage5_50?.status !== 'FAILED') {
+    throw new Error(`Test 50 Failed: Cycle did not fail closed on zero viable candidates: ${JSON.stringify(failedCycle50)}`);
+  }
+  testsPassed++;
+
+  // ----------------------------------------------------
+  // Unit 3 Strategy Arbitrator Comprehensive Unit Test Suite
+  // ----------------------------------------------------
+  const arbitratorSuiteRes = await runStrategyArbitratorTests();
+  if (!arbitratorSuiteRes.success) {
+    throw new Error('Strategy Arbitrator unit test suite failed');
+  }
+  testsPassed += arbitratorSuiteRes.testsPassed;
+
+  const totalTests = 50 + arbitratorSuiteRes.totalTests;
   const result = {
     success: true,
     testsPassed,
-    totalTests: 46,
+    totalTests,
   };
   console.log('Autonomous Marketing Operating System Orchestrator Tests PASSED:', JSON.stringify(result, null, 2));
   return result;

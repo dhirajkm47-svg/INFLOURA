@@ -11,8 +11,8 @@ import {
   zeroBuffer,
 } from '../crypto/index.js';
 import type { IOAuthProviderClient, RevokeTokenResult } from './provider-client.interface.js';
-import { YouTubeOAuthClient } from './providers/youtube-oauth-client.js';
-import { LinkedInOAuthClient } from './providers/linkedin-oauth-client.js';
+import { OAuthVaultYouTubeClient } from './providers/youtube-oauth-client.js';
+import { OAuthVaultLinkedInClient } from './providers/linkedin-oauth-client.js';
 import { InstagramOAuthClient } from './providers/instagram-oauth-client.js';
 import { getClientCredentials } from './oauth-lifecycle-service.js';
 
@@ -61,8 +61,8 @@ export class OAuthRevocationWorker {
     this.clock = options.clock ?? (() => new Date().toISOString());
 
     this.clients = new Map();
-    this.clients.set('YOUTUBE', options.customClients?.['YOUTUBE'] || new YouTubeOAuthClient());
-    this.clients.set('LINKEDIN', options.customClients?.['LINKEDIN'] || new LinkedInOAuthClient());
+    this.clients.set('YOUTUBE', options.customClients?.['YOUTUBE'] || new OAuthVaultYouTubeClient());
+    this.clients.set('LINKEDIN', options.customClients?.['LINKEDIN'] || new OAuthVaultLinkedInClient());
     this.clients.set(
       'INSTAGRAM_BUSINESS',
       options.customClients?.['INSTAGRAM_BUSINESS'] || new InstagramOAuthClient()

@@ -533,8 +533,11 @@ export async function runStep36UnifiedLauncherTests(): Promise<{
 
       const leaseRowAfter = dbInstance.sqlite
         .prepare("SELECT * FROM worker_process_leases WHERE role = 'EXECUTION_WORKER'")
-        .get();
-      assert.strictEqual(leaseRowAfter, undefined, 'Lease row must be deleted after clean teardown');
+        .get() as { lease_expires_at: string } | undefined;
+      assert.ok(
+        leaseRowAfter === undefined || new Date(leaseRowAfter.lease_expires_at).getTime() <= Date.now(),
+        'Lease row must be released/tombstoned after clean teardown'
+      );
     });
 
     // 10. In-Flight Settlement Enables Clean Shutdown Retry, Lease Release, and Internal DB Closure
@@ -761,8 +764,11 @@ export async function runStep36UnifiedLauncherTests(): Promise<{
 
       const leaseRowAfter = dbInstance.sqlite
         .prepare("SELECT * FROM worker_process_leases WHERE role = 'EXECUTION_WORKER'")
-        .get();
-      assert.strictEqual(leaseRowAfter, undefined, 'Lease row must be deleted after clean retry');
+        .get() as { lease_expires_at: string } | undefined;
+      assert.ok(
+        leaseRowAfter === undefined || new Date(leaseRowAfter.lease_expires_at).getTime() <= Date.now(),
+        'Lease row must be released/tombstoned after clean retry'
+      );
     });
 
     console.log(`\nStep 36.1 Unified Launcher Tests Passed: ${passed}/${total} tests passing (100%)\n`);

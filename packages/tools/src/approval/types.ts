@@ -6,6 +6,7 @@ import type {
   ApprovalStatus,
   ReviewFeedbackCategory,
 } from '@infloura/schemas';
+import type { WorkerFencingContext, WriterTestHooks } from '@infloura/database';
 import type { GeneratedContent } from '../content-generation/types.js';
 
 export interface ApprovalCallerIdentity {
@@ -27,6 +28,8 @@ export interface ApprovalDecisionInput {
   expectedPayloadHash: string;
   feedback?: string | undefined;
   feedbackCategory?: ReviewFeedbackCategory | undefined;
+  workerFencing?: WorkerFencingContext | undefined;
+  testHooks?: WriterTestHooks | undefined;
 }
 
 export interface ApprovalQueueItem {

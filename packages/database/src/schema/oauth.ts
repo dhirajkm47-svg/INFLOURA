@@ -28,8 +28,8 @@ export type OAuthCredentialStatus = typeof OAuthCredentialStatusSchema[number];
  * OAuth Credentials Vault Table
  * Encrypted-at-rest access tokens and refresh tokens with AAD binding and optimistic lease fencing
  */
-export const oauthCredentials = sqliteTable(
-  'oauth_credentials',
+export const oauthVaultCredentials = sqliteTable(
+  'oauth_vault_credentials',
   {
     id: text('id').primaryKey(), // "creds_" + uuidv4
     workspaceId: text('workspace_id').notNull(),
@@ -78,10 +78,10 @@ export const oauthCredentials = sqliteTable(
     updatedAt: text('updated_at').notNull(),
   },
   (table) => [
-    index('oauth_creds_ws_platform_status_idx').on(table.workspaceId, table.platform, table.status),
-    index('oauth_creds_status_idx').on(table.status),
-    index('oauth_creds_expires_at_idx').on(table.expiresAt),
-    uniqueIndex('oauth_creds_ws_platform_account_uniq_idx').on(
+    index('oauth_vault_creds_ws_platform_status_idx').on(table.workspaceId, table.platform, table.status),
+    index('oauth_vault_creds_status_idx').on(table.status),
+    index('oauth_vault_creds_expires_at_idx').on(table.expiresAt),
+    uniqueIndex('oauth_vault_creds_ws_platform_account_uniq_idx').on(
       table.workspaceId,
       table.platform,
       table.accountReference
@@ -89,15 +89,15 @@ export const oauthCredentials = sqliteTable(
   ]
 );
 
-export type OAuthCredentialRow = typeof oauthCredentials.$inferSelect;
-export type InsertOAuthCredentialRow = typeof oauthCredentials.$inferInsert;
+export type OAuthVaultCredentialRow = typeof oauthVaultCredentials.$inferSelect;
+export type InsertOAuthVaultCredentialRow = typeof oauthVaultCredentials.$inferInsert;
 
 /**
  * Ephemeral In-Flight OAuth Authorization Sessions Table
  * Stores encrypted PKCE verifiers at rest and enforces single-use atomic consumption
  */
-export const oauthFlowSessions = sqliteTable(
-  'oauth_flow_sessions',
+export const oauthVaultFlowSessions = sqliteTable(
+  'oauth_vault_flow_sessions',
   {
     stateToken: text('state_token').primaryKey(),
     workspaceId: text('workspace_id').notNull(),
@@ -118,14 +118,14 @@ export const oauthFlowSessions = sqliteTable(
     createdAt: text('created_at').notNull(),
   },
   (table) => [
-    index('oauth_sessions_workspace_idx').on(table.workspaceId),
-    index('oauth_sessions_expires_idx').on(table.expiresAt),
-    index('oauth_sessions_principal_idx').on(table.workspaceId, table.principalSubject),
+    index('oauth_vault_sessions_workspace_idx').on(table.workspaceId),
+    index('oauth_vault_sessions_expires_idx').on(table.expiresAt),
+    index('oauth_vault_sessions_principal_idx').on(table.workspaceId, table.principalSubject),
   ]
 );
 
-export type OAuthFlowSessionRow = typeof oauthFlowSessions.$inferSelect;
-export type InsertOAuthFlowSessionRow = typeof oauthFlowSessions.$inferInsert;
+export type OAuthVaultFlowSessionRow = typeof oauthVaultFlowSessions.$inferSelect;
+export type InsertOAuthVaultFlowSessionRow = typeof oauthVaultFlowSessions.$inferInsert;
 
 /**
  * Revocation Job Status Taxonomy
@@ -142,13 +142,13 @@ export type OAuthRevocationJobStatus = typeof OAuthRevocationJobStatusSchema[num
  * OAuth Revocation Jobs Queue Table
  * Durable background task queue for remote provider token revocation
  */
-export const oauthRevocationJobs = sqliteTable(
-  'oauth_revocation_jobs',
+export const oauthVaultRevocationJobs = sqliteTable(
+  'oauth_vault_revocation_jobs',
   {
     id: text('id').primaryKey(), // "revjob_" + uuidv4
     credentialId: text('credential_id')
       .notNull()
-      .references(() => oauthCredentials.id, { onDelete: 'cascade' }),
+      .references(() => oauthVaultCredentials.id, { onDelete: 'cascade' }),
     workspaceId: text('workspace_id').notNull(),
     platform: text('platform').$type<OAuthPlatform>().notNull(),
     accountReference: text('account_reference').notNull(),
@@ -176,12 +176,12 @@ export const oauthRevocationJobs = sqliteTable(
     updatedAt: text('updated_at').notNull(),
   },
   (table) => [
-    index('oauth_rev_jobs_status_next_retry_idx').on(table.status, table.nextRetryAt),
-    index('oauth_rev_jobs_ws_account_idx').on(table.workspaceId, table.accountReference),
-    index('oauth_rev_jobs_credential_idx').on(table.credentialId),
+    index('oauth_vault_rev_jobs_status_next_retry_idx').on(table.status, table.nextRetryAt),
+    index('oauth_vault_rev_jobs_ws_account_idx').on(table.workspaceId, table.accountReference),
+    index('oauth_vault_rev_jobs_credential_idx').on(table.credentialId),
   ]
 );
 
-export type OAuthRevocationJobRow = typeof oauthRevocationJobs.$inferSelect;
-export type InsertOAuthRevocationJobRow = typeof oauthRevocationJobs.$inferInsert;
+export type OAuthVaultRevocationJobRow = typeof oauthVaultRevocationJobs.$inferSelect;
+export type InsertOAuthVaultRevocationJobRow = typeof oauthVaultRevocationJobs.$inferInsert;
 

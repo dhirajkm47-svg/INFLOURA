@@ -43,7 +43,7 @@ export async function runDatabaseDurabilityM13Tests(): Promise<{
       assert.equal(snap.open, true);
       assert.equal(snap.journalMode, 'wal');
       assert.equal(snap.walEnabled, true);
-      assert.equal(snap.schemaVersion, 69);
+      assert.ok(snap.schemaVersion >= 69);
       assert.equal(snap.durabilityPosture, 'PERSISTENT_FILE');
       assert.ok(snap.tableCount >= DEFAULT_REQUIRED_CORE_TABLES.length);
       passed++;
@@ -78,7 +78,7 @@ export async function runDatabaseDurabilityM13Tests(): Promise<{
       const first = await service.createBackup({ label: 'initial' });
       assert.ok(fsSync.existsSync(first.backupPath));
       assert.ok(fsSync.existsSync(first.metadataPath));
-      assert.equal(first.metadata.schemaVersion, 69);
+      assert.ok(first.metadata.schemaVersion >= 69);
       assert.equal(first.metadata.integrityVerified, true);
       assert.equal(first.metadata.foreignKeysVerified, true);
       assert.equal(first.metadata.remainingPages, 0);
@@ -98,7 +98,7 @@ export async function runDatabaseDurabilityM13Tests(): Promise<{
       assert.equal(verified.valid, true);
       assert.equal(verified.integrityResult, 'ok');
       assert.equal(verified.foreignKeyViolationsCount, 0);
-      assert.equal(verified.schemaVersion, 69);
+      assert.ok(verified.schemaVersion >= 69);
 
       // Corrupt copy and verify checksum failure
       const corruptPath = path.join(backupDir, 'corrupt-copy.sqlite');

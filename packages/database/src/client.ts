@@ -3,6 +3,12 @@ import path from 'node:path';
 import Database from 'better-sqlite3';
 import { drizzle, type BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import * as schema from './schema/index.js';
+import { migrateStep72KnowledgeVault } from './repositories/knowledge-vault-trigger-validator.js';
+import { migrateSocialIntegrations } from './migrations/step5d-social-migration.js';
+import {
+  STATIC_INSTAFLOW_BRAND_PROFILE,
+  DEFAULT_INSTAFLOW_PERSONAS,
+} from '@infloura/schemas';
 
 export interface DatabaseClientOptions {
   dbPath?: string;
@@ -67,6 +73,510 @@ export function createDatabaseClient(options?: DatabaseClientOptions): DatabaseI
     exec: (sql: string) => sqlite.exec(sql),
     close: () => sqlite.close(),
   };
+}
+
+export class M18bOAuthVaultMigrationError extends Error {
+  constructor(
+    public readonly code:
+      | 'AMBIGUOUS_OAUTH_SCHEMA'
+      | 'PARTIAL_MIGRATION_CONFLICT'
+      | 'MIGRATION_PARITY_MISMATCH'
+      | 'FOREIGN_KEY_VIOLATION',
+    message: string
+  ) {
+    super(message);
+    this.name = 'M18bOAuthVaultMigrationError';
+  }
+}
+
+/**
+ * Dual OAuth Vault Coexistence Migration:
+ * Preserves Step 5D (`oauth_credentials`, `social_accounts`, `oauth_states`, `credential_revocation_reconciliations`)
+ * untouched while cleanly migrating any legacy M18B OAuth vault tables into `oauth_vault_*`.
+ */
+export function migrateLegacyM18bOAuthVault(sqlite: Database.Database): void {
+  // Enforce SQLite foreign keys BEFORE starting the IMMEDIATE transaction (cannot be toggled inside tx)
+  sqlite.pragma('foreign_keys = ON');
+
+  const tableExists = (tableName: string): boolean => {
+    const row = sqlite
+      .prepare("SELECT 1 AS present FROM sqlite_master WHERE type = 'table' AND name = ?")
+      .get(tableName) as { present?: number } | undefined;
+    return row?.present === 1;
+  };
+
+  const getColumns = (tableName: string): string[] => {
+    if (!tableExists(tableName)) return [];
+    const cols = sqlite.prepare(`PRAGMA table_info(${tableName})`).all() as Array<{ name: string }>;
+    return cols.map((c) => c.name);
+  };
+
+  const getCount = (tableName: string): number => {
+    const row = sqlite.prepare(`SELECT COUNT(*) AS cnt FROM ${tableName}`).get() as { cnt: number };
+    return row.cnt;
+  };
+
+  const isStep5dCredsCols = (cols: string[]): boolean => {
+    const set = new Set(cols);
+    return (
+      set.has('social_account_id') &&
+      set.has('access_token_tag') &&
+      set.has('token_expires_at') &&
+      set.has('version') &&
+      !set.has('account_reference') &&
+      !set.has('access_token_auth_tag')
+    );
+  };
+
+  const isLegacyM18bCredsCols = (cols: string[]): boolean => {
+    const set = new Set(cols);
+    return (
+      set.has('id') &&
+      set.has('workspace_id') &&
+      set.has('platform') &&
+      set.has('account_reference') &&
+      set.has('auth_type') &&
+      set.has('encrypted_access_token') &&
+      set.has('access_token_iv') &&
+      set.has('access_token_auth_tag') &&
+      set.has('expires_at') &&
+      set.has('credential_version') &&
+      !set.has('social_account_id')
+    );
+  };
+
+  const isM18bFlowSessionCols = (cols: string[]): boolean => {
+    const set = new Set(cols);
+    return (
+      set.has('state_token') &&
+      set.has('workspace_id') &&
+      set.has('principal_subject') &&
+      set.has('platform') &&
+      set.has('redirect_uri') &&
+      set.has('expected_scopes') &&
+      set.has('session_cookie_hash') &&
+      set.has('expires_at')
+    );
+  };
+
+  const isM18bRevocationJobCols = (cols: string[]): boolean => {
+    const set = new Set(cols);
+    return (
+      set.has('id') &&
+      set.has('credential_id') &&
+      set.has('workspace_id') &&
+      set.has('platform') &&
+      set.has('account_reference') &&
+      set.has('expected_credential_version') &&
+      set.has('encrypted_token_to_revoke') &&
+      set.has('token_iv') &&
+      set.has('token_auth_tag') &&
+      set.has('token_type')
+    );
+  };
+
+  const migrateTx = sqlite.transaction(() => {
+    const hasLegacyCreds = tableExists('oauth_credentials');
+    const hasLegacySessions = tableExists('oauth_flow_sessions');
+    const hasLegacyJobs = tableExists('oauth_revocation_jobs');
+
+    const hasTargetCreds = tableExists('oauth_vault_credentials');
+    const hasTargetSessions = tableExists('oauth_vault_flow_sessions');
+    const hasTargetJobs = tableExists('oauth_vault_revocation_jobs');
+    const hasAnyTarget = hasTargetCreds || hasTargetSessions || hasTargetJobs;
+
+    const legacyCredCols = getColumns('oauth_credentials');
+    const legacySessionCols = getColumns('oauth_flow_sessions');
+    const legacyJobCols = getColumns('oauth_revocation_jobs');
+
+    const isStep5dCreds = hasLegacyCreds && isStep5dCredsCols(legacyCredCols);
+    const isM18bCreds = hasLegacyCreds && isLegacyM18bCredsCols(legacyCredCols);
+
+    // 1. Reject ambiguous / corrupted table schemas fail-closed
+    if (hasLegacyCreds && !isStep5dCreds && !isM18bCreds) {
+      throw new M18bOAuthVaultMigrationError(
+        'AMBIGUOUS_OAUTH_SCHEMA',
+        'Existing table "oauth_credentials" matches neither Step 5D nor M18B schema.'
+      );
+    }
+    if (hasLegacySessions && !isM18bFlowSessionCols(legacySessionCols)) {
+      throw new M18bOAuthVaultMigrationError(
+        'AMBIGUOUS_OAUTH_SCHEMA',
+        'Existing table "oauth_flow_sessions" has an unrecognized schema.'
+      );
+    }
+    if (hasLegacyJobs && !isM18bRevocationJobCols(legacyJobCols)) {
+      throw new M18bOAuthVaultMigrationError(
+        'AMBIGUOUS_OAUTH_SCHEMA',
+        'Existing table "oauth_revocation_jobs" has an unrecognized schema.'
+      );
+    }
+    if (hasTargetCreds && !isLegacyM18bCredsCols(getColumns('oauth_vault_credentials'))) {
+      throw new M18bOAuthVaultMigrationError(
+        'AMBIGUOUS_OAUTH_SCHEMA',
+        'Existing table "oauth_vault_credentials" does not match expected M18B schema.'
+      );
+    }
+    if (hasTargetSessions && !isM18bFlowSessionCols(getColumns('oauth_vault_flow_sessions'))) {
+      throw new M18bOAuthVaultMigrationError(
+        'AMBIGUOUS_OAUTH_SCHEMA',
+        'Existing table "oauth_vault_flow_sessions" does not match expected M18B schema.'
+      );
+    }
+    if (hasTargetJobs && !isM18bRevocationJobCols(getColumns('oauth_vault_revocation_jobs'))) {
+      throw new M18bOAuthVaultMigrationError(
+        'AMBIGUOUS_OAUTH_SCHEMA',
+        'Existing table "oauth_vault_revocation_jobs" does not match expected M18B schema.'
+      );
+    }
+
+    // 2. Reject split-brain / partial migrations fail-closed
+    if (isStep5dCreds && (hasLegacySessions || hasLegacyJobs)) {
+      throw new M18bOAuthVaultMigrationError(
+        'PARTIAL_MIGRATION_CONFLICT',
+        'Step 5D "oauth_credentials" coexists with unmigrated legacy M18B "oauth_flow_sessions" or "oauth_revocation_jobs".'
+      );
+    }
+
+    const hasAnyLegacyM18b = isM18bCreds || hasLegacySessions || hasLegacyJobs;
+    if (hasAnyLegacyM18b && hasAnyTarget) {
+      throw new M18bOAuthVaultMigrationError(
+        'PARTIAL_MIGRATION_CONFLICT',
+        'Both legacy M18B OAuth tables and namespaced "oauth_vault_*" tables exist simultaneously.'
+      );
+    }
+
+    if (hasLegacyJobs && !isM18bCreds && getCount('oauth_revocation_jobs') > 0) {
+      throw new M18bOAuthVaultMigrationError(
+        'PARTIAL_MIGRATION_CONFLICT',
+        'Legacy "oauth_revocation_jobs" contains rows without a matching legacy M18B "oauth_credentials" parent table.'
+      );
+    }
+
+    // 3. Create target namespaced M18B tables & indexes idempotently (preserving Step 5D untouched)
+    sqlite.exec(`
+      CREATE TABLE IF NOT EXISTS oauth_vault_credentials (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        platform TEXT NOT NULL,
+        account_reference TEXT NOT NULL,
+        account_name TEXT,
+        auth_type TEXT NOT NULL,
+        encrypted_access_token TEXT NOT NULL,
+        access_token_iv TEXT NOT NULL,
+        access_token_auth_tag TEXT NOT NULL,
+        encrypted_refresh_token TEXT,
+        refresh_token_iv TEXT,
+        refresh_token_auth_tag TEXT,
+        key_version INTEGER NOT NULL DEFAULT 1,
+        expires_at TEXT NOT NULL,
+        refresh_token_expires_at TEXT,
+        requires_interactive_renewal INTEGER NOT NULL DEFAULT 0,
+        scopes TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'ACTIVE',
+        credential_version INTEGER NOT NULL DEFAULT 1,
+        lease_owner TEXT,
+        lease_expires_at TEXT,
+        lease_purpose TEXT,
+        revocation_attempts INTEGER NOT NULL DEFAULT 0,
+        revocation_last_error TEXT,
+        terminal_retention_until TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS oauth_vault_flow_sessions (
+        state_token TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        principal_subject TEXT NOT NULL,
+        platform TEXT NOT NULL,
+        redirect_uri TEXT NOT NULL,
+        encrypted_code_verifier TEXT,
+        code_verifier_iv TEXT,
+        code_verifier_auth_tag TEXT,
+        key_version INTEGER NOT NULL DEFAULT 1,
+        expected_scopes TEXT NOT NULL,
+        session_cookie_hash TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        consumed_at TEXT,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS oauth_vault_revocation_jobs (
+        id TEXT PRIMARY KEY,
+        credential_id TEXT NOT NULL REFERENCES oauth_vault_credentials(id) ON DELETE CASCADE,
+        workspace_id TEXT NOT NULL,
+        platform TEXT NOT NULL,
+        account_reference TEXT NOT NULL,
+        expected_credential_version INTEGER NOT NULL,
+        encrypted_token_to_revoke TEXT NOT NULL,
+        token_iv TEXT NOT NULL,
+        token_auth_tag TEXT NOT NULL,
+        token_key_version INTEGER NOT NULL DEFAULT 1,
+        token_type TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'PENDING',
+        attempts INTEGER NOT NULL DEFAULT 0,
+        max_attempts INTEGER NOT NULL DEFAULT 5,
+        next_retry_at TEXT NOT NULL,
+        last_error TEXT,
+        lease_owner TEXT,
+        lease_expires_at TEXT,
+        lease_token INTEGER NOT NULL DEFAULT 0,
+        terminal_retention_until TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+    `);
+
+    // Evolve existing oauth_vault_* columns if upgraded from an earlier version
+    const targetCredCols = new Set(getColumns('oauth_vault_credentials'));
+    if (!targetCredCols.has('lease_owner')) {
+      sqlite.exec('ALTER TABLE oauth_vault_credentials ADD COLUMN lease_owner TEXT;');
+    }
+    if (!targetCredCols.has('lease_expires_at')) {
+      sqlite.exec('ALTER TABLE oauth_vault_credentials ADD COLUMN lease_expires_at TEXT;');
+    }
+    if (!targetCredCols.has('lease_purpose')) {
+      sqlite.exec('ALTER TABLE oauth_vault_credentials ADD COLUMN lease_purpose TEXT;');
+    }
+    if (!targetCredCols.has('revocation_attempts')) {
+      sqlite.exec('ALTER TABLE oauth_vault_credentials ADD COLUMN revocation_attempts INTEGER NOT NULL DEFAULT 0;');
+    }
+    if (!targetCredCols.has('revocation_last_error')) {
+      sqlite.exec('ALTER TABLE oauth_vault_credentials ADD COLUMN revocation_last_error TEXT;');
+    }
+    if (!targetCredCols.has('requires_interactive_renewal')) {
+      sqlite.exec('ALTER TABLE oauth_vault_credentials ADD COLUMN requires_interactive_renewal INTEGER NOT NULL DEFAULT 0;');
+    }
+    if (!targetCredCols.has('terminal_retention_until')) {
+      sqlite.exec('ALTER TABLE oauth_vault_credentials ADD COLUMN terminal_retention_until TEXT;');
+    }
+
+    const targetFlowCols = new Set(getColumns('oauth_vault_flow_sessions'));
+    if (!targetFlowCols.has('key_version')) {
+      sqlite.exec('ALTER TABLE oauth_vault_flow_sessions ADD COLUMN key_version INTEGER NOT NULL DEFAULT 1;');
+    }
+
+    const targetJobCols = new Set(getColumns('oauth_vault_revocation_jobs'));
+    if (!targetJobCols.has('lease_token')) {
+      sqlite.exec('ALTER TABLE oauth_vault_revocation_jobs ADD COLUMN lease_token INTEGER NOT NULL DEFAULT 0;');
+    }
+    if (!targetJobCols.has('terminal_retention_until')) {
+      sqlite.exec('ALTER TABLE oauth_vault_revocation_jobs ADD COLUMN terminal_retention_until TEXT;');
+    }
+
+    sqlite.exec(`
+      CREATE INDEX IF NOT EXISTS oauth_vault_creds_ws_platform_status_idx ON oauth_vault_credentials (workspace_id, platform, status);
+      CREATE INDEX IF NOT EXISTS oauth_vault_creds_status_idx ON oauth_vault_credentials (status);
+      CREATE INDEX IF NOT EXISTS oauth_vault_creds_expires_at_idx ON oauth_vault_credentials (expires_at);
+      CREATE UNIQUE INDEX IF NOT EXISTS oauth_vault_creds_ws_platform_account_uniq_idx ON oauth_vault_credentials (workspace_id, platform, account_reference);
+      CREATE INDEX IF NOT EXISTS oauth_vault_credentials_refresh_lease_idx ON oauth_vault_credentials (status, lease_expires_at);
+
+      CREATE INDEX IF NOT EXISTS oauth_vault_sessions_workspace_idx ON oauth_vault_flow_sessions (workspace_id);
+      CREATE INDEX IF NOT EXISTS oauth_vault_sessions_expires_idx ON oauth_vault_flow_sessions (expires_at);
+      CREATE INDEX IF NOT EXISTS oauth_vault_sessions_principal_idx ON oauth_vault_flow_sessions (workspace_id, principal_subject);
+
+      CREATE INDEX IF NOT EXISTS oauth_vault_rev_jobs_status_next_retry_idx ON oauth_vault_revocation_jobs (status, next_retry_at);
+      CREATE INDEX IF NOT EXISTS oauth_vault_rev_jobs_ws_account_idx ON oauth_vault_revocation_jobs (workspace_id, account_reference);
+      CREATE INDEX IF NOT EXISTS oauth_vault_rev_jobs_credential_idx ON oauth_vault_revocation_jobs (credential_id);
+    `);
+
+    if (!hasAnyLegacyM18b) {
+      return;
+    }
+
+    // 4. Copy legacy M18B rows parent -> child, preserving ciphertext/IV/tag/keyVersion/AAD inputs verbatim
+    let expectedCredCount = 0;
+    let expectedSessionCount = 0;
+    let expectedJobCount = 0;
+
+    if (isM18bCreds) {
+      expectedCredCount = getCount('oauth_credentials');
+      const credColSet = new Set(legacyCredCols);
+      sqlite.exec(`
+        INSERT INTO oauth_vault_credentials (
+          id, workspace_id, platform, account_reference, account_name, auth_type,
+          encrypted_access_token, access_token_iv, access_token_auth_tag,
+          encrypted_refresh_token, refresh_token_iv, refresh_token_auth_tag,
+          key_version, expires_at, refresh_token_expires_at, requires_interactive_renewal,
+          scopes, status, credential_version, lease_owner, lease_expires_at, lease_purpose,
+          revocation_attempts, revocation_last_error, terminal_retention_until,
+          created_at, updated_at
+        )
+        SELECT
+          id,
+          workspace_id,
+          platform,
+          account_reference,
+          ${credColSet.has('account_name') ? 'account_name' : 'NULL'},
+          auth_type,
+          encrypted_access_token,
+          access_token_iv,
+          access_token_auth_tag,
+          ${credColSet.has('encrypted_refresh_token') ? 'encrypted_refresh_token' : 'NULL'},
+          ${credColSet.has('refresh_token_iv') ? 'refresh_token_iv' : 'NULL'},
+          ${credColSet.has('refresh_token_auth_tag') ? 'refresh_token_auth_tag' : 'NULL'},
+          ${credColSet.has('key_version') ? 'key_version' : '1'},
+          expires_at,
+          ${credColSet.has('refresh_token_expires_at') ? 'refresh_token_expires_at' : 'NULL'},
+          ${credColSet.has('requires_interactive_renewal') ? 'requires_interactive_renewal' : '0'},
+          scopes,
+          status,
+          credential_version,
+          ${credColSet.has('lease_owner') ? 'lease_owner' : 'NULL'},
+          ${credColSet.has('lease_expires_at') ? 'lease_expires_at' : 'NULL'},
+          ${credColSet.has('lease_purpose') ? 'lease_purpose' : 'NULL'},
+          ${credColSet.has('revocation_attempts') ? 'revocation_attempts' : '0'},
+          ${credColSet.has('revocation_last_error') ? 'revocation_last_error' : 'NULL'},
+          ${credColSet.has('terminal_retention_until') ? 'terminal_retention_until' : 'NULL'},
+          created_at,
+          updated_at
+        FROM oauth_credentials;
+      `);
+    }
+
+    if (hasLegacySessions) {
+      expectedSessionCount = getCount('oauth_flow_sessions');
+      const flowColSet = new Set(legacySessionCols);
+      sqlite.exec(`
+        INSERT INTO oauth_vault_flow_sessions (
+          state_token, workspace_id, principal_subject, platform, redirect_uri,
+          encrypted_code_verifier, code_verifier_iv, code_verifier_auth_tag,
+          key_version, expected_scopes, session_cookie_hash, expires_at,
+          consumed_at, created_at
+        )
+        SELECT
+          state_token,
+          workspace_id,
+          principal_subject,
+          platform,
+          redirect_uri,
+          ${flowColSet.has('encrypted_code_verifier') ? 'encrypted_code_verifier' : 'NULL'},
+          ${flowColSet.has('code_verifier_iv') ? 'code_verifier_iv' : 'NULL'},
+          ${flowColSet.has('code_verifier_auth_tag') ? 'code_verifier_auth_tag' : 'NULL'},
+          ${flowColSet.has('key_version') ? 'key_version' : '1'},
+          expected_scopes,
+          session_cookie_hash,
+          expires_at,
+          ${flowColSet.has('consumed_at') ? 'consumed_at' : 'NULL'},
+          created_at
+        FROM oauth_flow_sessions;
+      `);
+    }
+
+    if (hasLegacyJobs) {
+      expectedJobCount = getCount('oauth_revocation_jobs');
+      const jobColSet = new Set(legacyJobCols);
+      sqlite.exec(`
+        INSERT INTO oauth_vault_revocation_jobs (
+          id, credential_id, workspace_id, platform, account_reference,
+          expected_credential_version, encrypted_token_to_revoke, token_iv, token_auth_tag,
+          token_key_version, token_type, status, attempts, max_attempts, next_retry_at,
+          last_error, lease_owner, lease_expires_at, lease_token, terminal_retention_until,
+          created_at, updated_at
+        )
+        SELECT
+          id,
+          credential_id,
+          workspace_id,
+          platform,
+          account_reference,
+          expected_credential_version,
+          encrypted_token_to_revoke,
+          token_iv,
+          token_auth_tag,
+          ${jobColSet.has('token_key_version') ? 'token_key_version' : '1'},
+          token_type,
+          status,
+          attempts,
+          max_attempts,
+          next_retry_at,
+          ${jobColSet.has('last_error') ? 'last_error' : 'NULL'},
+          ${jobColSet.has('lease_owner') ? 'lease_owner' : 'NULL'},
+          ${jobColSet.has('lease_expires_at') ? 'lease_expires_at' : 'NULL'},
+          ${jobColSet.has('lease_token') ? 'lease_token' : '0'},
+          ${jobColSet.has('terminal_retention_until') ? 'terminal_retention_until' : 'NULL'},
+          created_at,
+          updated_at
+        FROM oauth_revocation_jobs;
+      `);
+    }
+
+    // 5. Verify row-count parity, ID parity, and FK integrity BEFORE dropping legacy M18B tables
+    if (getCount('oauth_vault_credentials') !== expectedCredCount) {
+      throw new M18bOAuthVaultMigrationError(
+        'MIGRATION_PARITY_MISMATCH',
+        `Expected ${expectedCredCount} migrated rows in oauth_vault_credentials.`
+      );
+    }
+    if (getCount('oauth_vault_flow_sessions') !== expectedSessionCount) {
+      throw new M18bOAuthVaultMigrationError(
+        'MIGRATION_PARITY_MISMATCH',
+        `Expected ${expectedSessionCount} migrated rows in oauth_vault_flow_sessions.`
+      );
+    }
+    if (getCount('oauth_vault_revocation_jobs') !== expectedJobCount) {
+      throw new M18bOAuthVaultMigrationError(
+        'MIGRATION_PARITY_MISMATCH',
+        `Expected ${expectedJobCount} migrated rows in oauth_vault_revocation_jobs.`
+      );
+    }
+
+    if (isM18bCreds) {
+      const missingCredIds = sqlite
+        .prepare('SELECT COUNT(*) AS cnt FROM (SELECT id FROM oauth_credentials EXCEPT SELECT id FROM oauth_vault_credentials)')
+        .get() as { cnt: number };
+      if (missingCredIds.cnt !== 0) {
+        throw new M18bOAuthVaultMigrationError(
+          'MIGRATION_PARITY_MISMATCH',
+          'Migrated oauth_vault_credentials is missing legacy row IDs.'
+        );
+      }
+    }
+    if (hasLegacySessions) {
+      const missingSessionIds = sqlite
+        .prepare('SELECT COUNT(*) AS cnt FROM (SELECT state_token FROM oauth_flow_sessions EXCEPT SELECT state_token FROM oauth_vault_flow_sessions)')
+        .get() as { cnt: number };
+      if (missingSessionIds.cnt !== 0) {
+        throw new M18bOAuthVaultMigrationError(
+          'MIGRATION_PARITY_MISMATCH',
+          'Migrated oauth_vault_flow_sessions is missing legacy state tokens.'
+        );
+      }
+    }
+    if (hasLegacyJobs) {
+      const missingJobIds = sqlite
+        .prepare('SELECT COUNT(*) AS cnt FROM (SELECT id FROM oauth_revocation_jobs EXCEPT SELECT id FROM oauth_vault_revocation_jobs)')
+        .get() as { cnt: number };
+      if (missingJobIds.cnt !== 0) {
+        throw new M18bOAuthVaultMigrationError(
+          'MIGRATION_PARITY_MISMATCH',
+          'Migrated oauth_vault_revocation_jobs is missing legacy job IDs.'
+        );
+      }
+    }
+
+    const targetJobFkErrors = sqlite.pragma('foreign_key_check(oauth_vault_revocation_jobs)') as unknown[];
+    if (targetJobFkErrors.length > 0) {
+      throw new M18bOAuthVaultMigrationError(
+        'FOREIGN_KEY_VIOLATION',
+        `Foreign key violation detected in oauth_vault_revocation_jobs (${targetJobFkErrors.length} rows).`
+      );
+    }
+
+    // 6. Drop legacy M18B tables STRICTLY child-before-parent with foreign_keys = ON
+    if (hasLegacyJobs) {
+      sqlite.exec('DROP TABLE oauth_revocation_jobs;');
+    }
+    if (hasLegacySessions) {
+      sqlite.exec('DROP TABLE oauth_flow_sessions;');
+    }
+    if (isM18bCreds) {
+      sqlite.exec('DROP TABLE oauth_credentials;');
+    }
+  });
+
+  migrateTx.immediate();
 }
 
 export class DuplicateBaselineCohortError extends Error {
@@ -399,6 +909,12 @@ export function initializeSchema(
       event_type TEXT NOT NULL,
       payload TEXT NOT NULL,
       status TEXT NOT NULL,
+      claim_token TEXT,
+      claim_epoch INTEGER NOT NULL DEFAULT 0,
+      owner_instance_id TEXT NOT NULL DEFAULT '',
+      lease_expires_at TEXT,
+      quarantined_at TEXT,
+      quarantine_reason TEXT,
       retry_count INTEGER NOT NULL DEFAULT 0,
       max_retries INTEGER NOT NULL DEFAULT 5,
       last_attempt_at TEXT,
@@ -436,6 +952,7 @@ export function initializeSchema(
       paused_at TEXT,
       failure_reason TEXT,
       retry_count INTEGER NOT NULL DEFAULT 0,
+      stream_epoch INTEGER NOT NULL DEFAULT 1,
       metadata TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS marketing_cycles_state_idx ON marketing_cycles (state);
@@ -485,6 +1002,10 @@ export function initializeSchema(
     CREATE TABLE IF NOT EXISTS marketing_cycle_locks (
       lock_key TEXT PRIMARY KEY,
       cycle_id TEXT NOT NULL,
+      owner_instance_id TEXT NOT NULL DEFAULT '',
+      owner_process_epoch INTEGER NOT NULL DEFAULT 1,
+      lock_epoch INTEGER NOT NULL DEFAULT 1,
+      is_held INTEGER NOT NULL DEFAULT 0,
       acquired_at TEXT NOT NULL,
       expires_at TEXT NOT NULL
     );
@@ -531,6 +1052,7 @@ export function initializeSchema(
       owner_instance_id TEXT NOT NULL,
       process_id INTEGER NOT NULL,
       hostname TEXT NOT NULL,
+      lease_epoch INTEGER NOT NULL DEFAULT 1,
       lease_expires_at TEXT NOT NULL,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
@@ -956,175 +1478,15 @@ export function initializeSchema(
     migrateOutbox();
   }
 
-  // Step 59: Unit 5D-2 OAuth Credentials Vault & Flow Sessions Migration & Schema Compatibility
-  const migrateOAuth = sqlite.transaction(() => {
-    // 1. Ensure oauth_credentials table exists
-    sqlite.exec(`
-      CREATE TABLE IF NOT EXISTS oauth_credentials (
-        id TEXT PRIMARY KEY,
-        workspace_id TEXT NOT NULL,
-        platform TEXT NOT NULL,
-        account_reference TEXT NOT NULL,
-        account_name TEXT,
-        auth_type TEXT NOT NULL,
-        encrypted_access_token TEXT NOT NULL,
-        access_token_iv TEXT NOT NULL,
-        access_token_auth_tag TEXT NOT NULL,
-        encrypted_refresh_token TEXT,
-        refresh_token_iv TEXT,
-        refresh_token_auth_tag TEXT,
-        key_version INTEGER NOT NULL DEFAULT 1,
-        expires_at TEXT NOT NULL,
-        refresh_token_expires_at TEXT,
-        requires_interactive_renewal INTEGER NOT NULL DEFAULT 0,
-        scopes TEXT NOT NULL,
-        status TEXT NOT NULL DEFAULT 'ACTIVE',
-        credential_version INTEGER NOT NULL DEFAULT 1,
-        lease_owner TEXT,
-        lease_expires_at TEXT,
-        lease_purpose TEXT,
-        revocation_attempts INTEGER NOT NULL DEFAULT 0,
-        revocation_last_error TEXT,
-        created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL
-      );
-    `);
-
-    // 2. Ensure oauth_flow_sessions table exists
-    sqlite.exec(`
-      CREATE TABLE IF NOT EXISTS oauth_flow_sessions (
-        state_token TEXT PRIMARY KEY,
-        workspace_id TEXT NOT NULL,
-        principal_subject TEXT NOT NULL,
-        platform TEXT NOT NULL,
-        redirect_uri TEXT NOT NULL,
-        encrypted_code_verifier TEXT,
-        code_verifier_iv TEXT,
-        code_verifier_auth_tag TEXT,
-        key_version INTEGER NOT NULL DEFAULT 1,
-        expected_scopes TEXT NOT NULL,
-        session_cookie_hash TEXT NOT NULL,
-        expires_at TEXT NOT NULL,
-        consumed_at TEXT,
-        created_at TEXT NOT NULL
-      );
-    `);
-
-    // 3. Backward-compatible column evolution for existing databases
-    const credCols = sqlite.prepare('PRAGMA table_info(oauth_credentials)').all() as Array<{ name: string }>;
-    if (credCols.length > 0) {
-      if (!credCols.some((col) => col.name === 'lease_owner')) {
-        sqlite.exec('ALTER TABLE oauth_credentials ADD COLUMN lease_owner TEXT;');
-      }
-      if (!credCols.some((col) => col.name === 'lease_expires_at')) {
-        sqlite.exec('ALTER TABLE oauth_credentials ADD COLUMN lease_expires_at TEXT;');
-      }
-      if (!credCols.some((col) => col.name === 'lease_purpose')) {
-        sqlite.exec('ALTER TABLE oauth_credentials ADD COLUMN lease_purpose TEXT;');
-      }
-      if (!credCols.some((col) => col.name === 'revocation_attempts')) {
-        sqlite.exec('ALTER TABLE oauth_credentials ADD COLUMN revocation_attempts INTEGER NOT NULL DEFAULT 0;');
-      }
-      if (!credCols.some((col) => col.name === 'revocation_last_error')) {
-        sqlite.exec('ALTER TABLE oauth_credentials ADD COLUMN revocation_last_error TEXT;');
-      }
-      if (!credCols.some((col) => col.name === 'requires_interactive_renewal')) {
-        sqlite.exec('ALTER TABLE oauth_credentials ADD COLUMN requires_interactive_renewal INTEGER NOT NULL DEFAULT 0;');
-      }
-    }
-
-    const flowCols = sqlite.prepare('PRAGMA table_info(oauth_flow_sessions)').all() as Array<{ name: string }>;
-    if (flowCols.length > 0) {
-      if (!flowCols.some((col) => col.name === 'key_version')) {
-        sqlite.exec('ALTER TABLE oauth_flow_sessions ADD COLUMN key_version INTEGER NOT NULL DEFAULT 1;');
-      }
-    }
-
-    // 4. Ensure all indexes exist idempotently
-    sqlite.exec(`
-      CREATE INDEX IF NOT EXISTS oauth_creds_ws_platform_status_idx ON oauth_credentials (workspace_id, platform, status);
-      CREATE INDEX IF NOT EXISTS oauth_creds_status_idx ON oauth_credentials (status);
-      CREATE INDEX IF NOT EXISTS oauth_creds_expires_at_idx ON oauth_credentials (expires_at);
-      CREATE UNIQUE INDEX IF NOT EXISTS oauth_creds_ws_platform_account_uniq_idx ON oauth_credentials (workspace_id, platform, account_reference);
-
-      CREATE INDEX IF NOT EXISTS oauth_sessions_workspace_idx ON oauth_flow_sessions (workspace_id);
-      CREATE INDEX IF NOT EXISTS oauth_sessions_expires_idx ON oauth_flow_sessions (expires_at);
-      CREATE INDEX IF NOT EXISTS oauth_sessions_principal_idx ON oauth_flow_sessions (workspace_id, principal_subject);
-    `);
-
-    // 5. Version tracking via PRAGMA user_version
-    const currentVersionRow = sqlite.prepare('PRAGMA user_version').get() as { user_version: number };
-    if (!currentVersionRow || currentVersionRow.user_version < 59) {
-      sqlite.exec('PRAGMA user_version = 59;');
-    }
-  });
-
-  migrateOAuth.immediate();
-
-  // Step 60: Unit 5D-3 OAuth Credential Lifecycle, Proactive Refresh & Durable Revocation
-  const migrateStep60 = sqlite.transaction(() => {
-    // 1. Ensure oauth_revocation_jobs table exists
-    sqlite.exec(`
-      CREATE TABLE IF NOT EXISTS oauth_revocation_jobs (
-        id TEXT PRIMARY KEY,
-        credential_id TEXT NOT NULL REFERENCES oauth_credentials(id) ON DELETE CASCADE,
-        workspace_id TEXT NOT NULL,
-        platform TEXT NOT NULL,
-        account_reference TEXT NOT NULL,
-        expected_credential_version INTEGER NOT NULL,
-        encrypted_token_to_revoke TEXT NOT NULL,
-        token_iv TEXT NOT NULL,
-        token_auth_tag TEXT NOT NULL,
-        token_key_version INTEGER NOT NULL DEFAULT 1,
-        token_type TEXT NOT NULL,
-        status TEXT NOT NULL DEFAULT 'PENDING',
-        attempts INTEGER NOT NULL DEFAULT 0,
-        max_attempts INTEGER NOT NULL DEFAULT 5,
-        next_retry_at TEXT NOT NULL,
-        last_error TEXT,
-        lease_owner TEXT,
-        lease_expires_at TEXT,
-        lease_token INTEGER NOT NULL DEFAULT 0,
-        terminal_retention_until TEXT,
-        created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL
-      );
-    `);
-
-    // 2. Backward-compatible column evolution for existing databases
-    const credCols = sqlite.prepare('PRAGMA table_info(oauth_credentials)').all() as Array<{ name: string }>;
-    if (credCols.length > 0) {
-      if (!credCols.some((col) => col.name === 'terminal_retention_until')) {
-        sqlite.exec('ALTER TABLE oauth_credentials ADD COLUMN terminal_retention_until TEXT;');
-      }
-    }
-
-    const jobCols = sqlite.prepare('PRAGMA table_info(oauth_revocation_jobs)').all() as Array<{ name: string }>;
-    if (jobCols.length > 0) {
-      if (!jobCols.some((col) => col.name === 'lease_token')) {
-        sqlite.exec('ALTER TABLE oauth_revocation_jobs ADD COLUMN lease_token INTEGER NOT NULL DEFAULT 0;');
-      }
-      if (!jobCols.some((col) => col.name === 'terminal_retention_until')) {
-        sqlite.exec('ALTER TABLE oauth_revocation_jobs ADD COLUMN terminal_retention_until TEXT;');
-      }
-    }
-
-    // 3. Ensure indexes exist idempotently
-    sqlite.exec(`
-      CREATE INDEX IF NOT EXISTS oauth_rev_jobs_status_next_retry_idx ON oauth_revocation_jobs (status, next_retry_at);
-      CREATE INDEX IF NOT EXISTS oauth_rev_jobs_ws_account_idx ON oauth_revocation_jobs (workspace_id, account_reference);
-      CREATE INDEX IF NOT EXISTS oauth_rev_jobs_credential_idx ON oauth_revocation_jobs (credential_id);
-      CREATE INDEX IF NOT EXISTS oauth_credentials_refresh_lease_idx ON oauth_credentials (status, lease_expires_at);
-    `);
-
-    // 4. Version tracking via PRAGMA user_version = 60
-    const currentVersionRow = sqlite.prepare('PRAGMA user_version').get() as { user_version: number };
-    if (!currentVersionRow || currentVersionRow.user_version < 60) {
+  // Step 59 & 60: Dual OAuth Vault Coexistence Migration & M18B Namespaced Tables (versions 59..60)
+  migrateLegacyM18bOAuthVault(sqlite);
+  const bumpOAuthVersions = sqlite.transaction(() => {
+    const v59Row = sqlite.prepare('PRAGMA user_version').get() as { user_version: number };
+    if (!v59Row || v59Row.user_version < 60) {
       sqlite.exec('PRAGMA user_version = 60;');
     }
   });
-
-  migrateStep60.immediate();
+  bumpOAuthVersions.immediate();
 
   // Step 61: AI Video Editing V1 Milestone 1 (Workspace Memberships, Draft Ownership, Video Projects/Jobs/Events)
   const UTC_GLOB = '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9]Z';
@@ -1338,11 +1700,20 @@ export function initializeSchema(
     if (tableExistsStmt.get('oauth_credentials')) {
       workspaceSources.push(`SELECT workspace_id FROM oauth_credentials`);
     }
-    if (tableExistsStmt.get('oauth_flow_sessions')) {
-      workspaceSources.push(`SELECT workspace_id FROM oauth_flow_sessions`);
+    if (tableExistsStmt.get('social_accounts')) {
+      workspaceSources.push(`SELECT workspace_id FROM social_accounts`);
     }
-    if (tableExistsStmt.get('oauth_revocation_jobs')) {
-      workspaceSources.push(`SELECT workspace_id FROM oauth_revocation_jobs`);
+    if (tableExistsStmt.get('oauth_states')) {
+      workspaceSources.push(`SELECT workspace_id FROM oauth_states`);
+    }
+    if (tableExistsStmt.get('oauth_vault_credentials')) {
+      workspaceSources.push(`SELECT workspace_id FROM oauth_vault_credentials`);
+    }
+    if (tableExistsStmt.get('oauth_vault_flow_sessions')) {
+      workspaceSources.push(`SELECT workspace_id FROM oauth_vault_flow_sessions`);
+    }
+    if (tableExistsStmt.get('oauth_vault_revocation_jobs')) {
+      workspaceSources.push(`SELECT workspace_id FROM oauth_vault_revocation_jobs`);
     }
     if (tableExistsStmt.get('content_drafts')) {
       workspaceSources.push(
@@ -2372,5 +2743,417 @@ export function initializeSchema(
   });
 
   migrateVideoIntelligentWorkflowsM612.immediate();
+
+  // Step 70: Idempotent transactional schema evolution & backfills for distributed fencing
+  const migrateStep70 = sqlite.transaction(() => {
+    // 1. worker_process_leases: lease_epoch
+    const leaseTableInfo = sqlite.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='worker_process_leases'").get();
+    if (leaseTableInfo) {
+      const leaseCols = sqlite.prepare('PRAGMA table_info(worker_process_leases)').all() as Array<{ name: string }>;
+      if (!leaseCols.some((col) => col.name === 'lease_epoch')) {
+        sqlite.exec('ALTER TABLE worker_process_leases ADD COLUMN lease_epoch INTEGER NOT NULL DEFAULT 1;');
+      }
+      sqlite.exec('UPDATE worker_process_leases SET lease_epoch = 1 WHERE lease_epoch IS NULL;');
+    }
+
+    // 2. marketing_cycles: stream_epoch
+    const cycleTableInfo = sqlite.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='marketing_cycles'").get();
+    if (cycleTableInfo) {
+      const cycleCols = sqlite.prepare('PRAGMA table_info(marketing_cycles)').all() as Array<{ name: string }>;
+      if (!cycleCols.some((col) => col.name === 'stream_epoch')) {
+        sqlite.exec('ALTER TABLE marketing_cycles ADD COLUMN stream_epoch INTEGER NOT NULL DEFAULT 1;');
+      }
+      sqlite.exec('UPDATE marketing_cycles SET stream_epoch = 1 WHERE stream_epoch IS NULL;');
+    }
+
+    // 3. marketing_cycle_locks: owner_instance_id, owner_process_epoch, lock_epoch, is_held
+    const lockTableInfo = sqlite.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='marketing_cycle_locks'").get();
+    if (lockTableInfo) {
+      const lockCols = sqlite.prepare('PRAGMA table_info(marketing_cycle_locks)').all() as Array<{ name: string }>;
+      if (!lockCols.some((col) => col.name === 'owner_instance_id')) {
+        sqlite.exec("ALTER TABLE marketing_cycle_locks ADD COLUMN owner_instance_id TEXT NOT NULL DEFAULT '';");
+      }
+      if (!lockCols.some((col) => col.name === 'owner_process_epoch')) {
+        sqlite.exec('ALTER TABLE marketing_cycle_locks ADD COLUMN owner_process_epoch INTEGER NOT NULL DEFAULT 1;');
+      }
+      if (!lockCols.some((col) => col.name === 'lock_epoch')) {
+        sqlite.exec('ALTER TABLE marketing_cycle_locks ADD COLUMN lock_epoch INTEGER NOT NULL DEFAULT 1;');
+      }
+      if (!lockCols.some((col) => col.name === 'is_held')) {
+        sqlite.exec('ALTER TABLE marketing_cycle_locks ADD COLUMN is_held INTEGER NOT NULL DEFAULT 0;');
+      }
+
+      sqlite.exec(`
+        UPDATE marketing_cycle_locks
+        SET owner_instance_id = COALESCE(owner_instance_id, ''),
+            owner_process_epoch = COALESCE(owner_process_epoch, 1),
+            lock_epoch = COALESCE(lock_epoch, 1),
+            is_held = CASE
+              WHEN owner_instance_id IS NULL OR owner_instance_id = '' THEN 0
+              ELSE COALESCE(is_held, 0)
+            END;
+      `);
+
+      sqlite.exec('CREATE INDEX IF NOT EXISTS marketing_cycle_locks_held_exp_idx ON marketing_cycle_locks (is_held, expires_at);');
+    }
+  });
+
+  migrateStep70();
+  migrateStep70Unit5(sqlite);
+  {
+    const v70Row = sqlite.prepare('PRAGMA user_version').get() as { user_version: number };
+    if (!v70Row || v70Row.user_version < 70) {
+      sqlite.exec('PRAGMA user_version = 70;');
+    }
+  }
+
+  // Step 71: Hermes Brand Memory & Audience Personas
+  migrateHermesUnit2BrandMemory(sqlite);
+  {
+    const v71Row = sqlite.prepare('PRAGMA user_version').get() as { user_version: number };
+    if (!v71Row || v71Row.user_version < 71) {
+      sqlite.exec('PRAGMA user_version = 71;');
+    }
+  }
+
+  // Step 72: Knowledge Vault & FTS5 Triggers
+  migrateStep72KnowledgeVault(sqlite);
+  {
+    const v72Row = sqlite.prepare('PRAGMA user_version').get() as { user_version: number };
+    if (!v72Row || v72Row.user_version < 72) {
+      sqlite.exec('PRAGMA user_version = 72;');
+    }
+  }
+
+  // Step 73: Step 5D Social Integrations Vault & Final Unified Dual-OAuth Validation
+  migrateSocialIntegrations(sqlite);
+  migrateSocialIntegrationsPhase4(sqlite);
+  {
+    const fkErrors = sqlite.pragma('foreign_key_check') as unknown[];
+    if (fkErrors.length > 0) {
+      throw new M18bOAuthVaultMigrationError(
+        'FOREIGN_KEY_VIOLATION',
+        `Schema initialization failed final PRAGMA foreign_key_check (${fkErrors.length} violations).`
+      );
+    }
+    const reqTables = [
+      'oauth_vault_credentials',
+      'oauth_vault_flow_sessions',
+      'oauth_vault_revocation_jobs',
+      'social_accounts',
+      'oauth_credentials',
+      'oauth_states',
+      'credential_revocation_reconciliations',
+    ];
+    for (const tbl of reqTables) {
+      const exists = sqlite
+        .prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = ?")
+        .get(tbl) as { ok?: number } | undefined;
+      if (exists?.ok !== 1) {
+        throw new M18bOAuthVaultMigrationError(
+          'MIGRATION_PARITY_MISMATCH',
+          `Final schema validation failed: required table "${tbl}" is missing.`
+        );
+      }
+    }
+    const v73Row = sqlite.prepare('PRAGMA user_version').get() as { user_version: number };
+    if (!v73Row || v73Row.user_version < 73) {
+      sqlite.exec('PRAGMA user_version = 73;');
+    }
+  }
 }
+
+/**
+ * Step 5D Phase 4: Idempotent transactional additive schema evolution for durable revocation retries,
+ * backoff scheduling, actor attribution, and quarantine diagnostics.
+ * Preserves Phase 1 migrateSocialIntegrations() completely untouched.
+ */
+export function migrateSocialIntegrationsPhase4(sqlite: Database.Database): void {
+  const migrateTx = sqlite.transaction(() => {
+    const credTableInfo = sqlite
+      .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='oauth_credentials'")
+      .get();
+
+    if (!credTableInfo) {
+      return;
+    }
+
+    const credCols = sqlite
+      .prepare('PRAGMA table_info(oauth_credentials)')
+      .all() as Array<{ name: string }>;
+
+    if (!credCols.some((col) => col.name === 'revocation_attempts')) {
+      sqlite.exec(
+        'ALTER TABLE oauth_credentials ADD COLUMN revocation_attempts INTEGER NOT NULL DEFAULT 0;'
+      );
+    }
+    if (!credCols.some((col) => col.name === 'revocation_next_attempt_at')) {
+      sqlite.exec('ALTER TABLE oauth_credentials ADD COLUMN revocation_next_attempt_at TEXT;');
+    }
+    if (!credCols.some((col) => col.name === 'revocation_requested_at')) {
+      sqlite.exec('ALTER TABLE oauth_credentials ADD COLUMN revocation_requested_at TEXT;');
+    }
+    if (!credCols.some((col) => col.name === 'revocation_requested_by')) {
+      sqlite.exec('ALTER TABLE oauth_credentials ADD COLUMN revocation_requested_by TEXT;');
+    }
+    if (!credCols.some((col) => col.name === 'quarantined_at')) {
+      sqlite.exec('ALTER TABLE oauth_credentials ADD COLUMN quarantined_at TEXT;');
+    }
+    if (!credCols.some((col) => col.name === 'quarantine_reason')) {
+      sqlite.exec('ALTER TABLE oauth_credentials ADD COLUMN quarantine_reason TEXT;');
+    }
+
+    // Safe idempotent legacy backfill
+    sqlite.exec(`
+      UPDATE oauth_credentials
+      SET revocation_attempts = COALESCE(revocation_attempts, 0)
+      WHERE revocation_attempts IS NULL;
+    `);
+
+    sqlite.exec(`
+      CREATE INDEX IF NOT EXISTS oauth_credentials_revocation_due_idx
+        ON oauth_credentials(status, revocation_next_attempt_at);
+    `);
+  });
+
+  migrateTx.immediate();
+}
+
+/**
+ * Step 70 Unit 5.1: Idempotent transactional schema evolution & migration for outbox claim fencing & quarantine.
+ */
+export function migrateStep70Unit5(sqlite: Database.Database): void {
+  const migrateTx = sqlite.transaction(() => {
+    // 1. instaflow_outbox_events column additions & index creation
+    const outboxTableInfo = sqlite
+      .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='instaflow_outbox_events'")
+      .get();
+
+    if (outboxTableInfo) {
+      const outboxCols = sqlite
+        .prepare('PRAGMA table_info(instaflow_outbox_events)')
+        .all() as Array<{ name: string }>;
+
+      if (!outboxCols.some((col) => col.name === 'claim_token')) {
+        sqlite.exec('ALTER TABLE instaflow_outbox_events ADD COLUMN claim_token TEXT;');
+      }
+      if (!outboxCols.some((col) => col.name === 'claim_epoch')) {
+        sqlite.exec('ALTER TABLE instaflow_outbox_events ADD COLUMN claim_epoch INTEGER NOT NULL DEFAULT 0;');
+      }
+      if (!outboxCols.some((col) => col.name === 'owner_instance_id')) {
+        sqlite.exec("ALTER TABLE instaflow_outbox_events ADD COLUMN owner_instance_id TEXT NOT NULL DEFAULT '';");
+      }
+      if (!outboxCols.some((col) => col.name === 'lease_expires_at')) {
+        sqlite.exec('ALTER TABLE instaflow_outbox_events ADD COLUMN lease_expires_at TEXT;');
+      }
+      if (!outboxCols.some((col) => col.name === 'quarantined_at')) {
+        sqlite.exec('ALTER TABLE instaflow_outbox_events ADD COLUMN quarantined_at TEXT;');
+      }
+      if (!outboxCols.some((col) => col.name === 'quarantine_reason')) {
+        sqlite.exec('ALTER TABLE instaflow_outbox_events ADD COLUMN quarantine_reason TEXT;');
+      }
+
+      // Safe Backfills:
+      // Ensure defaults on any existing rows without modifying active claim state
+      sqlite.exec(`
+        UPDATE instaflow_outbox_events
+        SET claim_epoch = COALESCE(claim_epoch, 0),
+            owner_instance_id = COALESCE(owner_instance_id, '')
+        WHERE claim_epoch IS NULL OR owner_instance_id IS NULL;
+      `);
+
+      // Approved legacy ambiguity migration:
+      // ONLY rows with status = 'DEAD_LETTER' AND dispatchState IS NOT NULL AND error_log LIKE 'AMBIGUOUS\_%' ESCAPE '\'
+      // are transitioned to 'QUARANTINED'.
+      // Ambiguity is NEVER inferred from dispatchState alone.
+      sqlite.exec(`
+        UPDATE instaflow_outbox_events
+        SET status = 'QUARANTINED',
+            quarantined_at = COALESCE(quarantined_at, updated_at, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+            quarantine_reason = COALESCE(quarantine_reason, 'LEGACY_AMBIGUOUS_DISPATCH_MIGRATION')
+        WHERE status = 'DEAD_LETTER'
+          AND json_extract(payload, '$.dispatchState') IS NOT NULL
+          AND error_log LIKE 'AMBIGUOUS\\_%' ESCAPE '\\';
+      `);
+
+      // Idempotent index creation
+      sqlite.exec(`
+        CREATE INDEX IF NOT EXISTS outbox_claim_fence_idx 
+          ON instaflow_outbox_events (id, claim_token, claim_epoch);
+        CREATE INDEX IF NOT EXISTS outbox_lease_exp_idx 
+          ON instaflow_outbox_events (lease_expires_at);
+        CREATE INDEX IF NOT EXISTS outbox_quarantine_idx 
+          ON instaflow_outbox_events (quarantined_at);
+      `);
+    }
+
+    // 2. outbox_orphaned_receipts table creation, indexes & append-only triggers
+    sqlite.exec(`
+      CREATE TABLE IF NOT EXISTS outbox_orphaned_receipts (
+        id TEXT PRIMARY KEY,
+        outbox_event_id TEXT NOT NULL REFERENCES instaflow_outbox_events(id) ON DELETE RESTRICT,
+        claim_token TEXT NOT NULL,
+        claim_epoch INTEGER NOT NULL,
+        worker_id TEXT NOT NULL,
+        process_instance_id TEXT NOT NULL,
+        external_reference_id TEXT NOT NULL,
+        correlation_id TEXT NOT NULL,
+        receipt_payload TEXT NOT NULL,
+        detected_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS outbox_orphaned_event_idx 
+        ON outbox_orphaned_receipts (outbox_event_id);
+
+      CREATE TRIGGER IF NOT EXISTS outbox_orphaned_receipts_no_update
+      BEFORE UPDATE ON outbox_orphaned_receipts
+      BEGIN
+        SELECT RAISE(ABORT, 'outbox_orphaned_receipts is append-only: updates are prohibited');
+      END;
+
+      CREATE TRIGGER IF NOT EXISTS outbox_orphaned_receipts_no_delete
+      BEFORE DELETE ON outbox_orphaned_receipts
+      BEGIN
+        SELECT RAISE(ABORT, 'outbox_orphaned_receipts is append-only: deletes are prohibited');
+      END;
+    `);
+
+    // 3. outbox_quarantine_reconciliations table creation, indexes & append-only triggers
+    sqlite.exec(`
+      CREATE TABLE IF NOT EXISTS outbox_quarantine_reconciliations (
+        id TEXT PRIMARY KEY,
+        outbox_event_id TEXT NOT NULL REFERENCES instaflow_outbox_events(id) ON DELETE RESTRICT,
+        resolution_type TEXT NOT NULL,
+        operator_id TEXT NOT NULL,
+        verification_method TEXT NOT NULL,
+        verification_reference TEXT NOT NULL,
+        verification_evidence TEXT NOT NULL,
+        verification_hash TEXT NOT NULL,
+        original_dispatch_correlation_id TEXT NOT NULL,
+        original_idempotency_key TEXT NOT NULL,
+        notes TEXT NOT NULL,
+        reconciled_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS outbox_reconciliation_event_idx 
+        ON outbox_quarantine_reconciliations (outbox_event_id);
+
+      CREATE TRIGGER IF NOT EXISTS outbox_quarantine_reconciliations_no_update
+      BEFORE UPDATE ON outbox_quarantine_reconciliations
+      BEGIN
+        SELECT RAISE(ABORT, 'outbox_quarantine_reconciliations is append-only: updates are prohibited');
+      END;
+
+      CREATE TRIGGER IF NOT EXISTS outbox_quarantine_reconciliations_no_delete
+      BEFORE DELETE ON outbox_quarantine_reconciliations
+      BEGIN
+        SELECT RAISE(ABORT, 'outbox_quarantine_reconciliations is append-only: deletes are prohibited');
+      END;
+    `);
+  });
+
+  migrateTx();
+}
+
+/**
+ * Hermes Unit 2: Idempotent transactional migration and seeding for Brand Profiles & Audience Personas.
+ */
+export function migrateHermesUnit2BrandMemory(sqlite: Database.Database): void {
+  const migrateTx = sqlite.transaction(() => {
+    // 1. Table: brand_profiles
+    sqlite.exec(`
+      CREATE TABLE IF NOT EXISTS brand_profiles (
+        id TEXT PRIMARY KEY,
+        brand_name TEXT NOT NULL,
+        primary_value_prop TEXT NOT NULL,
+        tone TEXT NOT NULL DEFAULT 'EMPOWERING_PRACTICAL',
+        target_reading_grade_level INTEGER NOT NULL DEFAULT 7,
+        style_guidelines TEXT NOT NULL,
+        forbidden_words TEXT NOT NULL,
+        is_default INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE UNIQUE INDEX IF NOT EXISTS brand_profiles_default_uniq_idx
+      ON brand_profiles (is_default)
+      WHERE is_default = 1;
+
+      CREATE TABLE IF NOT EXISTS audience_personas (
+        id TEXT PRIMARY KEY,
+        brand_id TEXT NOT NULL REFERENCES brand_profiles(id) ON DELETE CASCADE,
+        audience_key TEXT NOT NULL,
+        persona_name TEXT NOT NULL,
+        pain_points TEXT NOT NULL,
+        primary_goals TEXT NOT NULL,
+        tone_preference TEXT NOT NULL DEFAULT 'EMPOWERING_PRACTICAL',
+        common_objections TEXT NOT NULL,
+        exclusions TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE UNIQUE INDEX IF NOT EXISTS audience_personas_brand_audience_uniq_idx
+      ON audience_personas (brand_id, audience_key);
+
+      CREATE INDEX IF NOT EXISTS audience_personas_brand_idx
+      ON audience_personas (brand_id);
+    `);
+
+    // 2. Idempotent Seeding: Default Brand Profile
+    const existingDefault = sqlite
+      .prepare('SELECT id FROM brand_profiles WHERE is_default = 1 LIMIT 1')
+      .get() as { id: string } | undefined;
+
+    if (!existingDefault) {
+      const p = STATIC_INSTAFLOW_BRAND_PROFILE;
+      const insertBrandStmt = sqlite.prepare(`
+        INSERT INTO brand_profiles (
+          id, brand_name, primary_value_prop, tone, target_reading_grade_level,
+          style_guidelines, forbidden_words, is_default, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET is_default = 1
+      `);
+      insertBrandStmt.run(
+        p.id,
+        p.brandName,
+        p.primaryValueProp,
+        p.tone,
+        p.targetReadingGradeLevel,
+        JSON.stringify(p.styleGuidelines),
+        JSON.stringify(p.forbiddenWords),
+        p.createdAt || new Date().toISOString(),
+        p.updatedAt || new Date().toISOString()
+      );
+    }
+
+    // 3. Idempotent / Partial-Seed Recovery: Audience Personas
+    const defaultBrandId = existingDefault ? existingDefault.id : STATIC_INSTAFLOW_BRAND_PROFILE.id;
+    const insertPersonaStmt = sqlite.prepare(`
+      INSERT INTO audience_personas (
+        id, brand_id, audience_key, persona_name, pain_points,
+        primary_goals, tone_preference, common_objections, exclusions,
+        created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(brand_id, audience_key) DO NOTHING
+    `);
+
+    for (const persona of DEFAULT_INSTAFLOW_PERSONAS) {
+      insertPersonaStmt.run(
+        persona.id,
+        defaultBrandId,
+        persona.audienceKey,
+        persona.personaName,
+        JSON.stringify(persona.painPoints),
+        JSON.stringify(persona.primaryGoals),
+        persona.tonePreference,
+        JSON.stringify(persona.commonObjections),
+        JSON.stringify(persona.exclusions),
+        persona.createdAt || new Date().toISOString(),
+        persona.updatedAt || new Date().toISOString()
+      );
+    }
+  });
+
+  migrateTx.immediate();
+}
+
 

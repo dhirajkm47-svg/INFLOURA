@@ -24,6 +24,7 @@ import {
   UnauthorizedApprovalError,
 } from './errors.js';
 import type { RenderedMediaAsset } from '@infloura/schemas';
+import { assertWorkerFencingValid } from '@infloura/database';
 import { verifyPhysicalMediaAsset } from '../media-generation/verification.js';
 
 export class ApprovalService implements IApprovalService {
@@ -288,9 +289,21 @@ export class ApprovalService implements IApprovalService {
 
     // 7. Atomic Compare-And-Set inside Transaction
     const newStatus = input.decision;
-    const now = new Date().toISOString();
+
+    if (input.testHooks?.beforeTransactionEntry) {
+      await input.testHooks.beforeTransactionEntry();
+    }
 
     return this.approvalRepo.executeTransaction(async (repo) => {
+      const now = new Date().toISOString();
+
+      if (input.workerFencing) {
+        const sqlite = (repo as any).sqlite || (this.approvalRepo as any).sqlite;
+        if (sqlite) {
+          assertWorkerFencingValid(sqlite, input.workerFencing, now);
+        }
+      }
+
       const updated = await repo.compareAndSetStatus(
         request.id,
         'PENDING',

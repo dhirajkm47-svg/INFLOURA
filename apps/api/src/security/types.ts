@@ -25,6 +25,8 @@ export type ApiScope =
   | 'scheduler:write'
   | 'worker:read'
   | 'worker:manage'
+  | 'social:read'
+  | 'social:write'
   | '*';
 
 /**

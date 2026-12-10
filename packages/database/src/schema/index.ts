@@ -17,3 +17,6 @@ export * from './leases.js';
 export * from './oauth.js';
 export * from './video-editing.js';
 export * from './media-assets.js';
+export * from './brand-memory.js';
+export * from './knowledge-vault.js';
+export * from './social.js';

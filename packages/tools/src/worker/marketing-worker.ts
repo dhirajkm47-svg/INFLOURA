@@ -1,9 +1,24 @@
 import os from 'node:os';
 import type { MarketingCycle, PolicyScope } from '@infloura/schemas';
-import type { ICycleRepository } from '@infloura/database';
+import {
+  computeCanonicalScopeLockKey,
+  type AcquireLockOptions,
+  type CycleStateMutationFencingContext,
+  type ICycleRepository,
+  type ReleaseLockOptions,
+  type RenewLockOptions,
+} from '@infloura/database';
 import type { MarketingOrchestrator } from '../orchestrator/marketing-orchestrator.js';
 import type { IMarketingCycleWorker, WorkerOptions } from './types.js';
 import { WorkerHeartbeatService } from './heartbeat-service.js';
+import type { DatabaseProcessLeaseManager } from '../execution/process-lease.js';
+
+interface ActiveCycleHeartbeatState {
+  timer: NodeJS.Timeout | null;
+  abortController: AbortController;
+  isRenewing: boolean;
+  isAborted: boolean;
+}
 
 export class MarketingCycleWorker implements IMarketingCycleWorker {
   public readonly workerId: string;
@@ -14,7 +29,18 @@ export class MarketingCycleWorker implements IMarketingCycleWorker {
   private running = false;
   private isPolling = false;
   private activeJobs = new Map<string, Promise<void>>();
-  private activeCycleHeartbeatTimers = new Map<string, NodeJS.Timeout>();
+  private activeCycleHeartbeats = new Map<string, ActiveCycleHeartbeatState>();
+  private activeCycleLockEpochs = new Map<string, number>();
+  private activeCycleLockKeys = new Map<string, string>();
+  private processLeaseManager?: DatabaseProcessLeaseManager | undefined;
+
+  private getWorkerIdentity(): { instanceId: string; processEpoch: number; daemonRole: string } {
+    return {
+      instanceId: this.processLeaseManager?.instanceId ?? this.workerId,
+      processEpoch: this.processLeaseManager?.leaseEpoch ?? 1,
+      daemonRole: this.processLeaseManager?.role ?? 'EXECUTION_WORKER',
+    };
+  }
 
   private startedAt: number | null = null;
   private lastTickAt: string | null = null;
@@ -23,15 +49,24 @@ export class MarketingCycleWorker implements IMarketingCycleWorker {
     private readonly cycleRepo: ICycleRepository,
     private readonly orchestrator: MarketingOrchestrator,
     private readonly heartbeatService?: WorkerHeartbeatService | undefined,
-    options?: WorkerOptions
+    options?: (WorkerOptions & { processLeaseManager?: DatabaseProcessLeaseManager | undefined }) | undefined
   ) {
     this.workerId = options?.workerId ?? `cycle_worker_${os.hostname()}_${process.pid}_${Math.random().toString(36).substring(2, 6)}`;
     this.concurrencyLimit = options?.concurrencyLimit ?? 2;
     this.pollIntervalMs = options?.pollIntervalMs ?? 5000; // 5s
     this.leaseDurationMs = options?.leaseDurationMs ?? 300_000; // 5 min
+    this.processLeaseManager = options?.processLeaseManager ?? orchestrator.getProcessLeaseManager?.();
     if (options?.autoStart) {
       this.start();
     }
+  }
+
+  public setProcessLeaseManager(manager: DatabaseProcessLeaseManager): void {
+    this.processLeaseManager = manager;
+  }
+
+  public getProcessLeaseManager(): DatabaseProcessLeaseManager | undefined {
+    return this.processLeaseManager;
   }
 
   public start(): void {
@@ -60,11 +95,18 @@ export class MarketingCycleWorker implements IMarketingCycleWorker {
       this.timer = null;
     }
 
-    // Clear all cycle heartbeat renewal timers
-    for (const timer of this.activeCycleHeartbeatTimers.values()) {
-      clearInterval(timer);
+    // Clear all cycle heartbeat renewal timers and abort running cycles
+    for (const state of this.activeCycleHeartbeats.values()) {
+      if (state.timer) {
+        clearInterval(state.timer);
+        state.timer = null;
+      }
+      state.isAborted = true;
+      state.abortController.abort();
     }
-    this.activeCycleHeartbeatTimers.clear();
+    this.activeCycleHeartbeats.clear();
+    this.activeCycleLockEpochs.clear();
+    this.activeCycleLockKeys.clear();
 
     // Await all in-flight jobs to complete or pause safely
     if (this.activeJobs.size > 0) {
@@ -173,20 +215,52 @@ export class MarketingCycleWorker implements IMarketingCycleWorker {
         }
       }
 
-      // 3. Atomically acquire lock
-      const leaseAcquired = await this.cycleRepo.acquireLock(lockKey, candidate.id, this.leaseDurationMs);
-      if (!leaseAcquired) {
-        continue; // Lost race to another worker
+      // 3. Atomically acquire lock detailed
+      const identity = this.getWorkerIdentity();
+      const acquireFencingOptions: AcquireLockOptions = {
+        ...identity,
+      };
+
+      const outcome = await this.cycleRepo.acquireLockDetailed(
+        lockKey,
+        candidate.id,
+        this.leaseDurationMs,
+        acquireFencingOptions
+      );
+      if (!outcome.acquired) {
+        continue; // Lost race to another worker or active lock unexpired
       }
+
+      const claimedLockEpoch = outcome.lockEpoch;
+      const releaseUnusedClaim = async (): Promise<void> => {
+        this.activeCycleLockEpochs.delete(candidate.id);
+        this.activeCycleLockKeys.delete(candidate.id);
+        try {
+          await this.cycleRepo.releaseLock(lockKey, candidate.id, {
+            ...identity,
+            lockEpoch: claimedLockEpoch,
+          });
+        } catch {
+          // Best-effort cleanup if CAS skipped
+        }
+      };
+
+      this.activeCycleLockEpochs.set(candidate.id, claimedLockEpoch);
+      this.activeCycleLockKeys.set(candidate.id, lockKey);
 
       // Check fresh state from DB to prevent race condition where multiple workers saw the same candidate
       const freshCycle = await this.cycleRepo.getCycleById(candidate.id);
-      if (!freshCycle) continue;
+      if (!freshCycle) {
+        await releaseUnusedClaim();
+        continue;
+      }
 
       if (candidate.state === 'CREATED' && freshCycle.state !== 'CREATED') {
+        await releaseUnusedClaim();
         continue; // Another worker already claimed and transitioned this created cycle
       }
       if (candidate.state === 'WAITING_FOR_DEPENDENCY' && freshCycle.state !== 'WAITING_FOR_DEPENDENCY') {
+        await releaseUnusedClaim();
         continue; // Another worker already claimed and resumed this waiting cycle
       }
       if (candidate.state === 'RUNNING') {
@@ -195,6 +269,7 @@ export class MarketingCycleWorker implements IMarketingCycleWorker {
         if (lastClaimedAt && lastClaimedBy && lastClaimedBy !== this.workerId) {
           const claimAgeMs = nowMs - new Date(lastClaimedAt).getTime();
           if (claimAgeMs < this.leaseDurationMs) {
+            await releaseUnusedClaim();
             continue; // Another worker claimed this running cycle recently
           }
         }
@@ -208,11 +283,29 @@ export class MarketingCycleWorker implements IMarketingCycleWorker {
       };
 
       let claimableCycle = freshCycle;
-      claimableCycle = await this.cycleRepo.updateCycleState(candidate.id, 'RUNNING', {
-        startedAt: freshCycle.startedAt ?? nowIso,
-        failureReason: null,
-        metadata: updatedMetadata,
-      });
+      const mutationFencingOptions: CycleStateMutationFencingContext = {
+        ...identity,
+        lockKey,
+        expectedPriorState: candidate.state,
+        expectedLockEpoch: claimedLockEpoch,
+      };
+
+      try {
+        claimableCycle = await this.cycleRepo.updateCycleState(
+          candidate.id,
+          'RUNNING',
+          {
+            startedAt: freshCycle.startedAt ?? nowIso,
+            failureReason: null,
+            metadata: updatedMetadata,
+          },
+          mutationFencingOptions
+        );
+      } catch {
+        // Lost CAS race or lock/lease invalidated - release lock if held by us and skip candidate
+        await releaseUnusedClaim();
+        continue;
+      }
 
       // 5. Record WORKER_CLAIMED audit event
       await this.cycleRepo.recordEvent({
@@ -235,55 +328,122 @@ export class MarketingCycleWorker implements IMarketingCycleWorker {
   }
 
   private dispatchCycleExecution(cycle: MarketingCycle): void {
-    const lockKey = this.computeScopeLockKey(cycle.scope);
+    const lockKey = this.activeCycleLockKeys.get(cycle.id) ?? this.computeScopeLockKey(cycle.scope);
+    const identity = this.getWorkerIdentity();
+    const abortController = new AbortController();
+    const heartbeatState: ActiveCycleHeartbeatState = {
+      timer: null,
+      abortController,
+      isRenewing: false,
+      isAborted: false,
+    };
 
     // Setup periodic lease renewal heartbeat while cycle is actively running
-    const heartbeatTimer = setInterval(() => {
-      if ('renewLock' in this.cycleRepo && typeof (this.cycleRepo as any).renewLock === 'function') {
-        void (this.cycleRepo as any).renewLock(lockKey, cycle.id, this.leaseDurationMs).catch(() => {});
-      } else {
-        void this.cycleRepo.acquireLock(lockKey, cycle.id, this.leaseDurationMs).catch(() => {});
+    const heartbeatTimer = setInterval(async () => {
+      if (heartbeatState.isAborted || heartbeatState.isRenewing) {
+        return;
+      }
+      heartbeatState.isRenewing = true;
+      try {
+        const currentLockEpoch = this.activeCycleLockEpochs.get(cycle.id) ?? 1;
+        const renewOptions: RenewLockOptions = {
+          ...identity,
+          lockEpoch: currentLockEpoch,
+        };
+
+        let renewed = false;
+        if ('renewLock' in this.cycleRepo && typeof (this.cycleRepo as any).renewLock === 'function') {
+          renewed = await (this.cycleRepo as any).renewLock(lockKey, cycle.id, this.leaseDurationMs, renewOptions);
+        } else {
+          renewed = await this.cycleRepo.acquireLock(lockKey, cycle.id, this.leaseDurationMs, renewOptions);
+        }
+
+        if (!renewed) {
+          heartbeatState.isAborted = true;
+          if (heartbeatState.timer) {
+            clearInterval(heartbeatState.timer);
+            heartbeatState.timer = null;
+          }
+          abortController.abort();
+        }
+      } catch {
+        heartbeatState.isAborted = true;
+        if (heartbeatState.timer) {
+          clearInterval(heartbeatState.timer);
+          heartbeatState.timer = null;
+        }
+        abortController.abort();
+      } finally {
+        heartbeatState.isRenewing = false;
       }
     }, 30_000); // Renew every 30s
-    this.activeCycleHeartbeatTimers.set(cycle.id, heartbeatTimer);
+
+    heartbeatState.timer = heartbeatTimer;
+    this.activeCycleHeartbeats.set(cycle.id, heartbeatState);
 
     // Spawn background promise
     const executionPromise = (async () => {
       try {
+        const currentLockEpoch = this.activeCycleLockEpochs.get(cycle.id) ?? 1;
         await this.orchestrator.resumeCycle({
           cycleId: cycle.id,
           actorId: this.workerId,
           actorType: 'SYSTEM',
           reason: `Autonomous worker ${this.workerId} cycle execution`,
+          fencingContext: {
+            ...identity,
+            lockKey,
+          },
+          expectedLockEpoch: currentLockEpoch,
+          abortSignal: abortController.signal,
         });
       } catch (err: unknown) {
         // Error is logged and captured in stage/cycle state machine
       } finally {
-        // Stop heartbeat timer
-        const timer = this.activeCycleHeartbeatTimers.get(cycle.id);
-        if (timer) {
-          clearInterval(timer);
-          this.activeCycleHeartbeatTimers.delete(cycle.id);
+        // Stop heartbeat timer and prevent any further callbacks
+        const state = this.activeCycleHeartbeats.get(cycle.id);
+        const wasAbortedByHeartbeat = heartbeatState.isAborted;
+        if (state) {
+          state.isAborted = true;
+          if (state.timer) {
+            clearInterval(state.timer);
+            state.timer = null;
+          }
+          this.activeCycleHeartbeats.delete(cycle.id);
         }
 
-        // Check if lock needs to be released
-        const latestCycle = await this.cycleRepo.getCycleById(cycle.id);
-        if (
-          latestCycle &&
-          (latestCycle.state === 'COMPLETED' ||
-            latestCycle.state === 'CANCELLED' ||
-            latestCycle.state === 'FAILED' ||
-            latestCycle.state === 'WAITING_FOR_APPROVAL' ||
-            latestCycle.state === 'WAITING_FOR_DEPENDENCY' ||
-            latestCycle.state === 'PAUSED')
-        ) {
-          await this.cycleRepo.releaseLock(lockKey, cycle.id);
-        }
+        // Check if lock needs to be released (only release if NOT aborted by heartbeat/stop)
+        try {
+          if (!wasAbortedByHeartbeat) {
+            const latestCycle = await this.cycleRepo.getCycleById(cycle.id);
+            if (
+              latestCycle &&
+              (latestCycle.state === 'COMPLETED' ||
+                latestCycle.state === 'CANCELLED' ||
+                latestCycle.state === 'FAILED' ||
+                latestCycle.state === 'WAITING_FOR_APPROVAL' ||
+                latestCycle.state === 'WAITING_FOR_DEPENDENCY' ||
+                latestCycle.state === 'PAUSED')
+            ) {
+              const currentLockEpoch = this.activeCycleLockEpochs.get(cycle.id) ?? 1;
+              const releaseOptions: ReleaseLockOptions = {
+                ...identity,
+                lockEpoch: currentLockEpoch,
+              };
 
-        // Free concurrency slot
-        this.activeJobs.delete(cycle.id);
-        if (this.heartbeatService) {
-          this.heartbeatService.setActiveCycleIds(this.getActiveCycleIds());
+              await this.cycleRepo.releaseLock(lockKey, cycle.id, releaseOptions);
+            }
+          }
+        } catch {
+          // Best-effort lock release; local maps must still be cleaned deterministically
+        } finally {
+          this.activeCycleLockEpochs.delete(cycle.id);
+          this.activeCycleLockKeys.delete(cycle.id);
+          // Free concurrency slot
+          this.activeJobs.delete(cycle.id);
+          if (this.heartbeatService) {
+            this.heartbeatService.setActiveCycleIds(this.getActiveCycleIds());
+          }
         }
       }
     })();
@@ -294,10 +454,7 @@ export class MarketingCycleWorker implements IMarketingCycleWorker {
     }
   }
 
-  private computeScopeLockKey(scope: PolicyScope): string {
-    const ch = scope.channel ?? 'ALL';
-    const aud = scope.targetAudience ?? 'ALL';
-    const fun = scope.funnelStage ?? 'ALL';
-    return `scope_lock_${ch}_${aud}_${fun}`;
+  public computeScopeLockKey(scope: PolicyScope): string {
+    return computeCanonicalScopeLockKey(scope);
   }
 }

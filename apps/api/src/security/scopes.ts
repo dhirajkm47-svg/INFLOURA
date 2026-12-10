@@ -18,6 +18,8 @@ export const ALL_SCOPES: ApiScope[] = [
   'instaflow:read',
   'instaflow:sync',
   'health:read',
+  'social:read',
+  'social:write',
 ];
 
 /**

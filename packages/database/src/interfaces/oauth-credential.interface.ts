@@ -1,4 +1,4 @@
-import type { OAuthPlatform, OAuthCredentialRow, OAuthCredentialStatus } from '../schema/oauth.js';
+import type { OAuthPlatform, OAuthVaultCredentialRow, OAuthCredentialStatus } from '../schema/oauth.js';
 
 export type ClockFn = () => string;
 
@@ -35,13 +35,13 @@ export interface CommitRefreshedTokensParams {
 
 export interface AcquireRefreshLeaseResult {
   acquired: boolean;
-  credential?: OAuthCredentialRow;
+  credential?: OAuthVaultCredentialRow;
 }
 
 export interface IOAuthCredentialRepository {
-  upsertCredentialWithPreservation(params: UpsertCredentialParams, options?: any): Promise<OAuthCredentialRow>;
-  findByAccount(workspaceId: string, platform: OAuthPlatform, accountReference: string): Promise<OAuthCredentialRow | null>;
-  listByWorkspace(workspaceId: string, platform?: OAuthPlatform): Promise<OAuthCredentialRow[]>;
+  upsertCredentialWithPreservation(params: UpsertCredentialParams, options?: any): Promise<OAuthVaultCredentialRow>;
+  findByAccount(workspaceId: string, platform: OAuthPlatform, accountReference: string): Promise<OAuthVaultCredentialRow | null>;
+  listByWorkspace(workspaceId: string, platform?: OAuthPlatform): Promise<OAuthVaultCredentialRow[]>;
   updateStatus(id: string, status: OAuthCredentialStatus, error?: string): Promise<boolean>;
 
   acquireRefreshLease(
@@ -66,19 +66,19 @@ export interface IOAuthCredentialRepository {
     platform: OAuthPlatform,
     accountReference: string,
     expectedVersion: number
-  ): Promise<{ success: boolean; credential?: OAuthCredentialRow }>;
+  ): Promise<{ success: boolean; credential?: OAuthVaultCredentialRow }>;
 
   markDisconnectedLocal(
     workspaceId: string,
     platform: OAuthPlatform,
     accountReference: string,
     expectedVersion: number
-  ): Promise<{ success: boolean; credential?: OAuthCredentialRow }>;
+  ): Promise<{ success: boolean; credential?: OAuthVaultCredentialRow }>;
 
   listCredentialsDueForRefresh(
     platform: OAuthPlatform,
     refreshBeforeTimestamp: string
-  ): Promise<OAuthCredentialRow[]>;
+  ): Promise<OAuthVaultCredentialRow[]>;
 
   cleanupExpiredTerminalRetention(): Promise<number>;
 }

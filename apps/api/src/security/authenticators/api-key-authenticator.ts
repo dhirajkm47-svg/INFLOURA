@@ -30,6 +30,8 @@ const OPERATOR_SCOPES: ApiScope[] = [
   'worker:read',
   'worker:manage',
   'outbox:write',
+  'social:read',
+  'social:write',
 ];
 
 const READONLY_SCOPES: ApiScope[] = [
@@ -44,6 +46,7 @@ const READONLY_SCOPES: ApiScope[] = [
   'health:read',
   'scheduler:read',
   'worker:read',
+  'social:read',
 ];
 
 function constantTimeCompare(a: string, b: string): boolean {

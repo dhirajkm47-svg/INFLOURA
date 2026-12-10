@@ -24,3 +24,7 @@ export * from './video-revision-proposal.js';
 export * from './video-multimodal-analysis.js';
 export * from './video-editing-orchestrator.js';
 export * from './video-audio-intelligence.js';
+export * from './brand-memory.js';
+export * from './strategy-selection.js';
+export * from './knowledge-vault.js';
+export * from './social.js';

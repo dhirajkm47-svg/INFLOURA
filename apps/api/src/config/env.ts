@@ -4,6 +4,112 @@ import { z } from 'zod';
 // Load .env file into process.env
 dotenv.config();
 
+export const DEFAULT_DEVELOPMENT_ORIGINS = [
+  'http://localhost:5173',
+  'http://127.0.0.1:5173',
+  'http://localhost:4000',
+  'http://127.0.0.1:4000',
+];
+
+/**
+ * Validates a single CORS origin against strict WHATWG URL specification requirements.
+ * Surrounding whitespace is trimmed, but any trailing slash, path, query, fragment,
+ * or user credential is strictly rejected (fails closed).
+ */
+export function validateOrigin(rawOrigin: string, isProduction: boolean): string {
+  const trimmed = rawOrigin.trim();
+  if (trimmed.length === 0) {
+    throw new Error('CORS origin entry cannot be empty.');
+  }
+
+  // Reject wildcards immediately
+  if (trimmed.includes('*')) {
+    throw new Error(`Wildcard origins are strictly prohibited: "${trimmed}".`);
+  }
+
+  // Pre-validate port bounds if port is specified (URL constructor throws generic TypeError for ports > 65535)
+  const portMatch = trimmed.match(/:(\d+)$/);
+  if (portMatch) {
+    const portNum = Number(portMatch[1]);
+    if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
+      throw new Error(`Invalid port number "${portMatch[1]}" in CORS origin "${trimmed}".`);
+    }
+  }
+
+  // Attempt URL parse
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error(`Malformed CORS origin URI: "${trimmed}".`);
+  }
+
+  // Strict Origin Identity: WHATWG origin MUST match the trimmed input exactly.
+  // In the WHATWG specification, URL.origin never includes a trailing slash (e.g. "https://example.com").
+  // If the input was "https://example.com/", parsed.origin !== trimmed evaluates to true,
+  // strictly rejecting trailing slashes, paths, queries, fragments, and credentials.
+  if (parsed.origin !== trimmed) {
+    throw new Error(
+      `Invalid CORS origin format: "${trimmed}". Origins must consist strictly of protocol, hostname, and optional port without trailing slashes, paths, queries, fragments, or credentials (expected "${parsed.origin}").`
+    );
+  }
+
+  // Protocol validation
+  if (isProduction && parsed.protocol !== 'https:') {
+    throw new Error(`Insecure CORS origin protocol "${parsed.protocol}" in production. Origins must use "https:".`);
+  }
+  if (!['http:', 'https:'].includes(parsed.protocol)) {
+    throw new Error(`Unsupported CORS protocol: "${parsed.protocol}". Only "http:" and "https:" are allowed.`);
+  }
+
+  // Hostname validation
+  if (!parsed.hostname || parsed.hostname.length === 0) {
+    throw new Error(`Missing hostname in CORS origin: "${trimmed}".`);
+  }
+
+  // Port bounds validation
+  if (parsed.port) {
+    const portNum = Number(parsed.port);
+    if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
+      throw new Error(`Invalid port number "${parsed.port}" in CORS origin "${trimmed}".`);
+    }
+  }
+
+  return parsed.origin;
+}
+
+/**
+ * Resolves comma-separated allowed CORS origins into an array of strictly validated origins.
+ * In development/test environments, missing or empty origins fall back to the 4 documented loopback origins.
+ * In production, missing or invalid origins fail closed.
+ */
+export function resolveAllowedCorsOrigins(
+  rawOrigins: string | undefined,
+  nodeEnv: string
+): string[] {
+  const isProduction = nodeEnv === 'production';
+
+  if (!rawOrigins || rawOrigins.trim().length === 0) {
+    if (isProduction) {
+      throw new Error('INFLOURA_CORS_ALLOWED_ORIGINS must be explicitly configured in production.');
+    }
+    return [...DEFAULT_DEVELOPMENT_ORIGINS];
+  }
+
+  const rawEntries = rawOrigins.split(',');
+  const resolved: string[] = [];
+
+  for (const entry of rawEntries) {
+    if (entry.trim().length === 0) {
+      throw new Error('CORS origin entry cannot be empty (malformed comma-separated list).');
+    }
+    const validated = validateOrigin(entry, isProduction);
+    resolved.push(validated);
+  }
+
+  return Array.from(new Set(resolved));
+}
+
 export const EnvConfigSchema = z
   .object({
     PORT: z.coerce.number().int().min(1).max(65535).default(4000),
@@ -12,7 +118,12 @@ export const EnvConfigSchema = z
     INFLOURA_DB_PATH: z.string().min(1).default('./.infloura/infloura.db'),
     LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
     INFLOURA_MEDIA_TICKET_SECRET: z.string().optional(),
+    INFLOURA_CORS_ALLOWED_ORIGINS: z.string().optional(),
     CORS_ALLOWED_ORIGINS: z.string().optional(),
+    INFLOURA_M18B_OAUTH_VAULT_ENABLED: z
+      .union([z.boolean(), z.string()])
+      .transform((val) => val === true || val === 'true')
+      .optional(),
     INFLOURA_MANAGED_MEDIA_DIR: z.string().min(1).optional(),
     FFMPEG_PATH: z.string().min(1).optional(),
     FFPROBE_PATH: z.string().min(1).optional(),
@@ -169,7 +280,11 @@ export function loadConfig(overrides?: Partial<EnvConfig>): EnvConfig {
     LOG_LEVEL: overrides?.LOG_LEVEL ?? process.env.LOG_LEVEL,
     INFLOURA_MEDIA_TICKET_SECRET:
       overrides?.INFLOURA_MEDIA_TICKET_SECRET ?? process.env.INFLOURA_MEDIA_TICKET_SECRET,
+    INFLOURA_CORS_ALLOWED_ORIGINS:
+      overrides?.INFLOURA_CORS_ALLOWED_ORIGINS ?? process.env.INFLOURA_CORS_ALLOWED_ORIGINS,
     CORS_ALLOWED_ORIGINS: overrides?.CORS_ALLOWED_ORIGINS ?? process.env.CORS_ALLOWED_ORIGINS,
+    INFLOURA_M18B_OAUTH_VAULT_ENABLED:
+      overrides?.INFLOURA_M18B_OAUTH_VAULT_ENABLED ?? process.env.INFLOURA_M18B_OAUTH_VAULT_ENABLED,
     INFLOURA_MANAGED_MEDIA_DIR:
       overrides?.INFLOURA_MANAGED_MEDIA_DIR ?? process.env.INFLOURA_MANAGED_MEDIA_DIR,
     FFMPEG_PATH: overrides?.FFMPEG_PATH ?? process.env.FFMPEG_PATH,
@@ -208,5 +323,33 @@ export function loadConfig(overrides?: Partial<EnvConfig>): EnvConfig {
     throw new Error(`Invalid API environment configuration:\n${formattedErrors}`);
   }
 
-  return parseResult.data;
+  // Enforce production CORS origin requirements fail-closed
+  if (parseResult.data.NODE_ENV === 'production') {
+    const corsOrigins = parseResult.data.INFLOURA_CORS_ALLOWED_ORIGINS;
+    if (!corsOrigins || typeof corsOrigins !== 'string' || corsOrigins.trim().length === 0) {
+      throw new Error(
+        'Invalid API environment configuration:\n  INFLOURA_CORS_ALLOWED_ORIGINS: INFLOURA_CORS_ALLOWED_ORIGINS must be explicitly configured in production.'
+      );
+    }
+    try {
+      resolveAllowedCorsOrigins(corsOrigins, 'production');
+    } catch (err: any) {
+      throw new Error(
+        `Invalid API environment configuration:\n  INFLOURA_CORS_ALLOWED_ORIGINS: ${err.message || 'Invalid CORS origin'}`
+      );
+    }
+  } else if (parseResult.data.INFLOURA_CORS_ALLOWED_ORIGINS) {
+    try {
+      resolveAllowedCorsOrigins(parseResult.data.INFLOURA_CORS_ALLOWED_ORIGINS, parseResult.data.NODE_ENV);
+    } catch (err: any) {
+      throw new Error(
+        `Invalid API environment configuration:\n  INFLOURA_CORS_ALLOWED_ORIGINS: ${err.message || 'Invalid CORS origin'}`
+      );
+    }
+  }
+
+  return {
+    ...parseResult.data,
+    INFLOURA_M18B_OAUTH_VAULT_ENABLED: parseResult.data.INFLOURA_M18B_OAUTH_VAULT_ENABLED ?? false,
+  };
 }

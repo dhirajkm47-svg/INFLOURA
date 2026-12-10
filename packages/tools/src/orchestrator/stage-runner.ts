@@ -2,6 +2,15 @@ import {
   CampaignBriefSchema,
   DryRunExportArtifactSchema,
   IntelligenceReportSchema,
+  BrandProfileSchema,
+  AudiencePersonaSchema,
+  mapBrandProfileToBrandVoice,
+  STATIC_INSTAFLOW_BRAND_PROFILE,
+  StrategySelectionRationaleSchema,
+  toCanonicalSelectionRationale,
+  type BrandProfile,
+  type BrandVoiceConfig,
+  type AudiencePersona,
   type CampaignBrief,
   type CycleStage,
   type CycleStageType,
@@ -12,9 +21,17 @@ import {
 } from '@infloura/schemas';
 import { normalizeDomainString } from '../trend-intelligence/scoring.js';
 import type { DistributionChannel } from '../content-strategy/types.js';
-import type { StageExecutionResult, StartCycleInput } from './types.js';
+import type { StageExecutionResult, StageExecutionOptions } from './types.js';
 import type { ICycleRepository } from './repository.interface.js';
-import { CorruptedStageCheckpointError, StageExecutionError } from './errors.js';
+import { CorruptedStageCheckpointError, StageExecutionError, CycleExecutionAbortedError } from './errors.js';
+import {
+  computeCanonicalScopeLockKey,
+  CycleStateMutationFencedError,
+  CycleStreamEpochMismatchError,
+  StageMutationFencedError,
+  type WorkerFencingContext,
+  type IBrandMemoryRepository,
+} from '@infloura/database';
 import { CycleStateMachine } from './state-machine.js';
 
 // Domain Imports
@@ -23,6 +40,7 @@ import { TrendIntelligenceEngine } from '../trend-intelligence/engine.js';
 import { MarketingOpportunityEngine } from '../opportunity-engine/engine.js';
 import { ContentStrategyEngine } from '../content-strategy/engine.js';
 import { StrategyStatusSchema } from '../content-strategy/schemas.js';
+import { StrategyArbitrator } from '../content-strategy/arbitrator.js';
 import {
   ContentGenerationEngine,
   UnsupportedPlatformFormatError,
@@ -85,6 +103,13 @@ export interface StageRunnerDependencies {
   telemetryObservationRepo?: ITelemetryObservationRepository | undefined;
   outboxRepo?: IExecutionOutboxRepository | undefined;
   allowImmediateDevWindow?: boolean | undefined;
+  brandMemoryRepo?: IBrandMemoryRepository | undefined;
+}
+
+export interface SanitizedDatabaseErrorCause {
+  readonly operation: 'brand_profile_lookup' | 'default_brand_lookup' | 'audience_persona_lookup';
+  readonly code: string;
+  readonly category: 'DATABASE_LOCK_TIMEOUT' | 'DATABASE_FATAL_IO' | 'DATABASE_UNEXPECTED_FAILURE';
 }
 
 export class StageRunner {
@@ -178,36 +203,99 @@ export class StageRunner {
     return assumptions;
   }
 
+  private resolveWorkerFencing(cycle: MarketingCycle, options?: StageExecutionOptions): WorkerFencingContext {
+    if (options?.workerFencing) {
+      return options.workerFencing;
+    }
+
+    const fencing = options?.fencingContext;
+    if (!fencing) {
+      throw new StageMutationFencedError(
+        'Worker execution invariant violation: Stage execution requires a valid fencingContext.'
+      );
+    }
+
+    const expectedLockEpoch = options?.expectedLockEpoch ?? fencing.expectedLockEpoch ?? fencing.lockEpoch;
+
+    if (
+      !fencing.instanceId ||
+      typeof fencing.processEpoch !== 'number' ||
+      fencing.processEpoch < 1 ||
+      typeof expectedLockEpoch !== 'number' ||
+      expectedLockEpoch < 1 ||
+      typeof cycle.streamEpoch !== 'number' ||
+      cycle.streamEpoch < 1
+    ) {
+      throw new StageMutationFencedError(
+        `Worker execution invariant violation: Incomplete fencing credentials for cycle "${cycle.id}".`
+      );
+    }
+
+    const resolvedLockKey =
+      fencing.lockKey && fencing.lockKey.trim().length > 0
+        ? fencing.lockKey.trim()
+        : computeCanonicalScopeLockKey(cycle.scope);
+
+    return {
+      cycleId: cycle.id,
+      lockKey: resolvedLockKey,
+      ownerInstanceId: fencing.instanceId,
+      processEpoch: fencing.processEpoch,
+      expectedLockEpoch,
+      expectedStreamEpoch: cycle.streamEpoch,
+      daemonRole: fencing.daemonRole || 'EXECUTION_WORKER',
+    };
+  }
+
   public async executeStage(
     cycle: MarketingCycle,
     stage: CycleStage,
-    options?: StartCycleInput
+    options?: StageExecutionOptions
   ): Promise<StageExecutionResult> {
+    if (options?.abortSignal?.aborted) {
+      throw new CycleExecutionAbortedError(
+        `Stage execution aborted before starting "${stage.stageType}".`
+      );
+    }
+
     const nextStage = CycleStateMachine.getNextStage(stage.stageType);
+
+    let result: StageExecutionResult;
 
     switch (stage.stageType) {
       case 'RESEARCH':
-        return this.runResearchStage(cycle, nextStage);
+        result = await this.runResearchStage(cycle, nextStage);
+        break;
       case 'TREND_ANALYSIS':
-        return this.runTrendAnalysisStage(cycle, nextStage);
+        result = await this.runTrendAnalysisStage(cycle, nextStage);
+        break;
       case 'OPPORTUNITY_ANALYSIS':
-        return this.runOpportunityAnalysisStage(cycle, nextStage);
+        result = await this.runOpportunityAnalysisStage(cycle, nextStage);
+        break;
       case 'CONTENT_STRATEGY':
-        return this.runContentStrategyStage(cycle, nextStage);
+        result = await this.runContentStrategyStage(cycle, nextStage);
+        break;
       case 'CONTENT_GENERATION':
-        return this.runContentGenerationStage(cycle, nextStage);
+        result = await this.runContentGenerationStage(cycle, nextStage);
+        break;
       case 'VALIDATION':
-        return this.runValidationStage(cycle, nextStage);
+        result = await this.runValidationStage(cycle, nextStage);
+        break;
       case 'HUMAN_APPROVAL':
-        return this.runHumanApprovalStage(cycle, nextStage, options);
+        result = await this.runHumanApprovalStage(cycle, nextStage, options);
+        break;
       case 'EXECUTION':
-        return this.runExecutionStage(cycle, nextStage);
+        result = await this.runExecutionStage(cycle, nextStage, options);
+        break;
       case 'MEASUREMENT':
-        return this.runMeasurementStage(cycle, nextStage);
+        result = await this.runMeasurementStage(cycle, nextStage, options);
+        break;
       case 'LEARNING':
-        return this.runLearningStage(cycle, nextStage);
+        result = await this.runLearningStage(cycle, nextStage, options);
+        break;
       case 'OPTIMIZATION':
-        return this.runOptimizationStage(nextStage);
+        result = await this.runOptimizationStage(nextStage);
+        break;
       default:
         throw new StageExecutionError(
           `Unknown stage type: "${stage.stageType}"`,
@@ -215,6 +303,14 @@ export class StageRunner {
           false
         );
     }
+
+    if (options?.abortSignal?.aborted) {
+      throw new CycleExecutionAbortedError(
+        `Stage execution aborted after executing "${stage.stageType}".`
+      );
+    }
+
+    return result;
   }
 
   // ----------------------------------------------------
@@ -601,6 +697,231 @@ export class StageRunner {
   }
 
   // ----------------------------------------------------
+  // Unit 2: Brand & Audience Memory Resolution & Diagnostics
+  // ----------------------------------------------------
+  private classifyDatabaseError(
+    err: unknown,
+    stageType: CycleStageType,
+    safeOperationLabel: 'brand_profile_lookup' | 'default_brand_lookup' | 'audience_persona_lookup'
+  ): StageExecutionError {
+    if (err instanceof StageExecutionError) {
+      return err;
+    }
+
+    const errObj = err as any;
+    const sqliteCode = typeof errObj?.code === 'string'
+      ? errObj.code
+      : typeof errObj?.rawCode === 'string'
+      ? errObj.rawCode
+      : 'UNKNOWN';
+
+    const isTransient = sqliteCode === 'SQLITE_BUSY' || sqliteCode === 'SQLITE_LOCKED';
+    const isFatal = sqliteCode === 'SQLITE_IOERR' || sqliteCode === 'SQLITE_CORRUPT' || sqliteCode === 'SQLITE_CANTOPEN' || sqliteCode === 'SQLITE_FULL';
+
+    const category = isTransient
+      ? 'DATABASE_LOCK_TIMEOUT'
+      : isFatal
+      ? 'DATABASE_FATAL_IO'
+      : 'DATABASE_UNEXPECTED_FAILURE';
+
+    const isRetryable = isTransient;
+
+    const error = new StageExecutionError(
+      `Database ${isTransient ? 'transient lock' : isFatal ? 'permanent storage' : 'unexpected'} failure during ${safeOperationLabel} [CODE: ${sqliteCode}] [CATEGORY: ${category}].`,
+      stageType,
+      isRetryable
+    );
+
+    (error as any).cause = {
+      operation: safeOperationLabel,
+      code: sqliteCode,
+      category,
+    } satisfies SanitizedDatabaseErrorCause;
+
+    return error;
+  }
+
+  private async resolveActiveBrandProfile(
+    cycle: MarketingCycle,
+    stageType: CycleStageType
+  ): Promise<{ profile: BrandProfile; voice: BrandVoiceConfig }> {
+    const isExplicitlyProvided = Boolean(
+      cycle.metadata && 'brandId' in cycle.metadata && cycle.metadata.brandId !== undefined
+    );
+
+    if (isExplicitlyProvided) {
+      const rawBrandId = (cycle.metadata as any).brandId;
+
+      if (typeof rawBrandId !== 'string' || rawBrandId.trim().length === 0) {
+        const valueType = rawBrandId === null ? 'null' : Array.isArray(rawBrandId) ? 'array' : typeof rawBrandId;
+        throw new StageExecutionError(
+          `Invalid cycle metadata: "brandId" property must be a non-empty string (received type: ${valueType}).`,
+          stageType,
+          false
+        );
+      }
+
+      const explicitBrandId = rawBrandId.trim();
+
+      if (!this.deps.brandMemoryRepo) {
+        throw new StageExecutionError(
+          'Brand memory repository is not configured, but brandId is explicitly specified. Cannot resolve requested brand.',
+          stageType,
+          false
+        );
+      }
+
+      let rawProfile: BrandProfile | null = null;
+      try {
+        rawProfile = await this.deps.brandMemoryRepo.getBrandProfile(explicitBrandId);
+      } catch (err) {
+        throw this.classifyDatabaseError(err, stageType, 'brand_profile_lookup');
+      }
+
+      if (!rawProfile) {
+        throw new StageExecutionError(
+          'Requested brand profile was not found in brand memory repository.',
+          stageType,
+          false
+        );
+      }
+
+      const parsed = BrandProfileSchema.safeParse(rawProfile);
+      if (!parsed.success) {
+        throw new StageExecutionError(
+          'Brand profile contains corrupted data.',
+          stageType,
+          false
+        );
+      }
+
+      const voice = mapBrandProfileToBrandVoice(parsed.data);
+      return { profile: parsed.data, voice };
+    }
+
+    if (!this.deps.brandMemoryRepo) {
+      const profile = STATIC_INSTAFLOW_BRAND_PROFILE;
+      const voice = mapBrandProfileToBrandVoice(profile);
+      return { profile, voice };
+    }
+
+    let defaultRawProfile: BrandProfile | null = null;
+    try {
+      defaultRawProfile = await this.deps.brandMemoryRepo.getDefaultBrandProfile();
+    } catch (err) {
+      throw this.classifyDatabaseError(err, stageType, 'default_brand_lookup');
+    }
+
+    if (!defaultRawProfile) {
+      throw new StageExecutionError(
+        'No default brand profile configured in brand memory repository.',
+        stageType,
+        false
+      );
+    }
+
+    const parsedDefault = BrandProfileSchema.safeParse(defaultRawProfile);
+    if (!parsedDefault.success) {
+      throw new StageExecutionError(
+        'Default brand profile contains corrupted data.',
+        stageType,
+        false
+      );
+    }
+
+    const defaultVoice = mapBrandProfileToBrandVoice(parsedDefault.data);
+    return { profile: parsedDefault.data, voice: defaultVoice };
+  }
+
+  private async resolveActiveAudiencePersona(
+    activeBrandId: string,
+    candidateStrategy: any,
+    cycle: MarketingCycle,
+    stageType: CycleStageType
+  ): Promise<AudiencePersona | null> {
+    if (cycle.metadata && 'requirePersona' in cycle.metadata && cycle.metadata.requirePersona !== undefined) {
+      if (typeof cycle.metadata.requirePersona !== 'boolean') {
+        throw new StageExecutionError(
+          'Invalid cycle metadata: "requirePersona" property must be a boolean.',
+          stageType,
+          false
+        );
+      }
+    }
+    const isPersonaRequired = Boolean(cycle.metadata?.requirePersona);
+
+    const strategyAudience = candidateStrategy.targetAudience;
+    if (cycle.metadata && 'audienceKey' in cycle.metadata && cycle.metadata.audienceKey !== undefined) {
+      const rawAudienceKey = (cycle.metadata as any).audienceKey;
+      if (typeof rawAudienceKey !== 'string' || rawAudienceKey.trim().length === 0) {
+        throw new StageExecutionError(
+          'Invalid cycle metadata: "audienceKey" property must be a non-empty string.',
+          stageType,
+          false
+        );
+      }
+      const trimmedAudienceKey = rawAudienceKey.trim();
+      if (trimmedAudienceKey !== strategyAudience) {
+        throw new StageExecutionError(
+          `Cycle metadata audienceKey "${trimmedAudienceKey}" conflicts with approved strategy targetAudience "${strategyAudience}". Approved strategy audience is authoritative.`,
+          stageType,
+          false
+        );
+      }
+    }
+
+    const effectiveAudienceKey = strategyAudience;
+
+    if (!this.deps.brandMemoryRepo) {
+      if (isPersonaRequired) {
+        throw new StageExecutionError(
+          'Brand memory repository is not configured, but requirePersona is true. Cannot retrieve persona.',
+          stageType,
+          false
+        );
+      }
+      return null;
+    }
+
+    let rawPersona: AudiencePersona | null = null;
+    try {
+      rawPersona = await this.deps.brandMemoryRepo.getAudiencePersona(activeBrandId, effectiveAudienceKey);
+    } catch (err) {
+      throw this.classifyDatabaseError(err, stageType, 'audience_persona_lookup');
+    }
+
+    if (!rawPersona) {
+      if (isPersonaRequired) {
+        throw new StageExecutionError(
+          `Required audience persona "${effectiveAudienceKey}" for brand "${activeBrandId}" was not found in repository.`,
+          stageType,
+          false
+        );
+      }
+      return null;
+    }
+
+    if (rawPersona.brandId !== activeBrandId) {
+      throw new StageExecutionError(
+        `Audience persona "${rawPersona.id}" belongs to brand "${rawPersona.brandId}", not active brand "${activeBrandId}".`,
+        stageType,
+        false
+      );
+    }
+
+    const parsed = AudiencePersonaSchema.safeParse(rawPersona);
+    if (!parsed.success) {
+      throw new StageExecutionError(
+        'Audience persona contains corrupted data.',
+        stageType,
+        false
+      );
+    }
+
+    return parsed.data;
+  }
+
+  // ----------------------------------------------------
   // Stage 4: CONTENT STRATEGY (Consumes Stage 3 Opportunity Output)
   // ----------------------------------------------------
   private async runContentStrategyStage(
@@ -634,6 +955,7 @@ export class StageRunner {
       }
     }
 
+    const activeBrand = await this.resolveActiveBrandProfile(cycle, 'CONTENT_STRATEGY');
     const intelligence = stage3.outputReferences.intelligence as IntelligenceReport | undefined;
 
     const stratResult = brief
@@ -652,8 +974,8 @@ export class StageRunner {
       : await this.deps.contentStrategyEngine.generate({
           opportunities,
           targetBrandContext: {
-            brandName: 'InstaFlow',
-            primaryValueProp: 'Instagram DM Automation & Creator Lead Funnels',
+            brandName: activeBrand.profile.brandName,
+            primaryValueProp: activeBrand.profile.primaryValueProp,
           },
           retrievedLearnings,
         });
@@ -707,6 +1029,7 @@ export class StageRunner {
         strategies: stratResult.strategies,
         strategyPlanId,
         ...(intelligence ? { intelligence } : {}),
+        brandId: activeBrand.profile.id,
       },
       nextStage,
     };
@@ -729,10 +1052,39 @@ export class StageRunner {
       );
     }
 
+    const activeBrand = await this.resolveActiveBrandProfile(cycle, 'CONTENT_GENERATION');
+    const approvedBrandId = stage4.outputReferences.brandId;
+
+    if (approvedBrandId !== undefined) {
+      if (typeof approvedBrandId !== 'string' || approvedBrandId.trim().length === 0) {
+        throw new CorruptedStageCheckpointError(
+          'Content generation stage cannot run: Content Strategy checkpoint is missing a valid brandId.'
+        );
+      }
+      if (activeBrand.profile.id !== approvedBrandId) {
+        throw new StageExecutionError(
+          `Content generation stage brand "${activeBrand.profile.id}" conflicts with approved strategy brand "${approvedBrandId}". Brand identity cannot be altered after strategy approval.`,
+          'CONTENT_GENERATION',
+          false
+        );
+      }
+    } else {
+      if (this.deps.brandMemoryRepo || (cycle.metadata && 'brandId' in cycle.metadata && cycle.metadata.brandId !== undefined)) {
+        throw new CorruptedStageCheckpointError(
+          'Content generation stage cannot run: Content Strategy checkpoint is missing a valid brandId.'
+        );
+      }
+    }
+
     const rawStrategies = stage4.outputReferences.strategies;
     if (!Array.isArray(rawStrategies) || rawStrategies.length === 0) {
       throw new CorruptedStageCheckpointError(
         'Content generation stage cannot run: Content Strategy checkpoint output is missing, corrupted, or contains empty strategies.'
+      );
+    }
+    if (rawStrategies.length > 500) {
+      throw new CorruptedStageCheckpointError(
+        `Content generation stage cannot run: Content Strategy checkpoint contains more than 500 strategies (${rawStrategies.length}).`
       );
     }
 
@@ -766,17 +1118,7 @@ export class StageRunner {
       }
     }
 
-    // 2. Locate Candidate Strategy with APPROVED_FOR_DRAFTING status
-    const candidateStrategy = rawStrategies.find((s: any) => s.status === 'APPROVED_FOR_DRAFTING');
-    if (!candidateStrategy) {
-      throw new StageExecutionError(
-        'Content generation stage cannot run: no strategy with APPROVED_FOR_DRAFTING status found in checkpoint.',
-        'CONTENT_GENERATION',
-        false
-      );
-    }
-
-    // 3. Stage 3 Checkpoint State Validation
+    // 2. Stage 3 Checkpoint State Validation
     const stage3 = await this.deps.cycleRepo.getStageByType(cycle.id, 'OPPORTUNITY_ANALYSIS');
     if (!stage3 || stage3.status !== 'COMPLETED' || !stage3.outputReferences) {
       throw new StageExecutionError(
@@ -787,8 +1129,10 @@ export class StageRunner {
     }
 
     const rawOpportunities = stage3.outputReferences.opportunities;
+    const briefCandidateStrategy =
+      brief !== null ? rawStrategies.find((s: any) => s.status === 'APPROVED_FOR_DRAFTING') : undefined;
     const isBriefSynthesizedStrategy =
-      brief !== null && candidateStrategy.opportunityId === 'opp_brief_synthesized';
+      brief !== null && briefCandidateStrategy?.opportunityId === 'opp_brief_synthesized';
 
     if (!isBriefSynthesizedStrategy && (!Array.isArray(rawOpportunities) || rawOpportunities.length === 0)) {
       throw new CorruptedStageCheckpointError(
@@ -801,7 +1145,7 @@ export class StageRunner {
       );
     }
 
-    // 4. Complete Opportunity Array Structural Validation
+    // 3. Complete Opportunity Array Structural Validation
     for (let j = 0; j < rawOpportunities.length; j++) {
       const o = rawOpportunities[j];
       if (!o || typeof o !== 'object') {
@@ -831,267 +1175,308 @@ export class StageRunner {
       }
     }
 
-    // 5. Historical Checkpoint Provenance & Sensitive-Topic Revalidation
-    if (!brief) {
-      // LEGACY STRICT INVARIANT: Non-brief cycles strictly require READY_FOR_STRATEGY and zero uncorroborated warnings.
-      const underlyingOpp = rawOpportunities.find((o: any) => o.id === candidateStrategy.opportunityId);
-      if (!underlyingOpp) {
+    if (brief !== null) {
+      // ----------------------------------------------------
+      // CAMPAIGN BRIEF PATH (Isolated P2 Stage 5 Eligibility & Multi-Format Persistence)
+      // ----------------------------------------------------
+      const candidateStrategy = briefCandidateStrategy;
+      if (!candidateStrategy) {
         throw new StageExecutionError(
-          `Content generation stage cannot run: strategy "${candidateStrategy.id}" references opportunity "${candidateStrategy.opportunityId}" which does not exist in Stage 3 checkpoint.`,
+          'Content generation stage cannot run: no strategy with APPROVED_FOR_DRAFTING status found in checkpoint.',
           'CONTENT_GENERATION',
           false
         );
       }
 
-      if (underlyingOpp.lifecycle !== 'READY_FOR_STRATEGY') {
+      const hasStrategySensitiveWarning =
+        Array.isArray(candidateStrategy.warnings) &&
+        candidateStrategy.warnings.some(
+          (w: string) => w.toLowerCase().includes('sensitive') || w.toLowerCase().includes('crisis')
+        );
+      if (hasStrategySensitiveWarning) {
         throw new StageExecutionError(
-          `Content generation stage cannot run: strategy "${candidateStrategy.id}" lacks verified READY_FOR_STRATEGY opportunity provenance in Stage 3 checkpoint (found lifecycle: "${underlyingOpp.lifecycle}").`,
+          `Content generation stage cannot run: strategy "${candidateStrategy.id}" carries sensitive topic restrictions.`,
           'CONTENT_GENERATION',
           false
         );
       }
 
-      const isUnderlyingOppSensitive =
-        underlyingOpp.lifecycle === 'MONITORING' ||
-        underlyingOpp.risk === 'HIGH' ||
-        underlyingOpp.warnings.some((w: string) => w.toLowerCase().includes('sensitive') || w.toLowerCase().includes('crisis'));
-
-      if (isUnderlyingOppSensitive || underlyingOpp.risk !== 'LOW') {
+      // Verify strategy claim safety on CampaignBrief inputs
+      const briefSafetyCheck = validateDraftCopySafety(
+        `${brief.businessName}\n${brief.productSummary}\n${brief.marketingObjective}\n${candidateStrategy.coreMessage?.keyTakeaway || ''}`
+      );
+      if (!briefSafetyCheck.isValid) {
         throw new StageExecutionError(
-          `Content generation stage cannot run: strategy "${candidateStrategy.id}" references opportunity "${underlyingOpp.id}" with sensitive topic or non-low risk restrictions (risk: "${underlyingOpp.risk}", lifecycle: "${underlyingOpp.lifecycle}").`,
+          `Content generation stage blocked by claim governance safety gate: ${briefSafetyCheck.warnings.join('; ')}`,
           'CONTENT_GENERATION',
           false
         );
       }
 
-      const hasUncorroboratedWarning =
-        underlyingOpp.warnings.some((w: string) => w.toLowerCase().includes('uncorroborated') || w.toLowerCase().includes('single-source')) ||
-        (Array.isArray(candidateStrategy.warnings) &&
-          candidateStrategy.warnings.some((w: string) => w.toLowerCase().includes('uncorroborated') || w.toLowerCase().includes('single-source')));
+      const provenance = candidateStrategy.strategyProvenance;
+      const isExplicitAssumptionAssisted =
+        provenance &&
+        typeof provenance === 'object' &&
+        provenance.isAssumptionAssisted === true &&
+        provenance.mode === 'ASSUMPTION_ASSISTED';
 
-      if (hasUncorroboratedWarning) {
+      if (isBriefSynthesizedStrategy) {
+        // Synthesized directly from CampaignBrief (0 external opportunities): must carry valid ASSUMPTION_ASSISTED provenance
+        if (!isExplicitAssumptionAssisted) {
+          throw new StageExecutionError(
+            `Content generation stage cannot run: brief-synthesized strategy "${candidateStrategy.id}" lacks valid ASSUMPTION_ASSISTED provenance.`,
+            'CONTENT_GENERATION',
+            false
+          );
+        }
+        // Ensure no sensitive/high-risk opportunities existed in Stage 3
+        const anySensitiveOpp = rawOpportunities.some(
+          (o: any) =>
+            o.lifecycle === 'MONITORING' ||
+            o.risk !== 'LOW' ||
+            o.warnings.some((w: string) => w.toLowerCase().includes('sensitive') || w.toLowerCase().includes('crisis'))
+        );
+        if (anySensitiveOpp) {
+          throw new StageExecutionError(
+            'Content generation stage cannot run: Stage 3 checkpoint contains sensitive or non-LOW-risk opportunity restrictions.',
+            'CONTENT_GENERATION',
+            false
+          );
+        }
+      } else {
+        // Derived from a Stage 3 opportunity: validate existence, sensitivity, LOW risk, and eligibility
+        const underlyingOpp = rawOpportunities.find((o: any) => o.id === candidateStrategy.opportunityId);
+        if (!underlyingOpp) {
+          throw new StageExecutionError(
+            `Content generation stage cannot run: strategy "${candidateStrategy.id}" references opportunity "${candidateStrategy.opportunityId}" which does not exist in Stage 3 checkpoint.`,
+            'CONTENT_GENERATION',
+            false
+          );
+        }
+
+        const isUnderlyingOppSensitive =
+          underlyingOpp.lifecycle === 'MONITORING' ||
+          underlyingOpp.risk === 'HIGH' ||
+          underlyingOpp.warnings.some((w: string) => w.toLowerCase().includes('sensitive') || w.toLowerCase().includes('crisis'));
+
+        if (isUnderlyingOppSensitive || underlyingOpp.risk !== 'LOW') {
+          throw new StageExecutionError(
+            `Content generation stage cannot run: strategy "${candidateStrategy.id}" references opportunity "${underlyingOpp.id}" with sensitive topic or non-low risk restrictions (risk: "${underlyingOpp.risk}", lifecycle: "${underlyingOpp.lifecycle}").`,
+            'CONTENT_GENERATION',
+            false
+          );
+        }
+
+        const isCorroboratedReady =
+          underlyingOpp.lifecycle === 'READY_FOR_STRATEGY' &&
+          !underlyingOpp.warnings.some((w: string) => w.toLowerCase().includes('uncorroborated') || w.toLowerCase().includes('single-source'));
+
+        if (!isCorroboratedReady && !isExplicitAssumptionAssisted) {
+          throw new StageExecutionError(
+            `Content generation stage cannot run: strategy "${candidateStrategy.id}" is neither backed by READY_FOR_STRATEGY corroboration (found "${underlyingOpp.lifecycle}") nor marked with valid ASSUMPTION_ASSISTED provenance.`,
+            'CONTENT_GENERATION',
+            false
+          );
+        }
+      }
+
+      let multiResult;
+      try {
+        multiResult = await this.deps.contentGenerationEngine.generateMultiFormatForBrief({
+          strategy: candidateStrategy,
+          brief,
+        });
+      } catch (err: any) {
+        if (err instanceof UnsupportedPlatformFormatError) {
+          throw new StageExecutionError(err.message, 'CONTENT_GENERATION', false);
+        }
+        throw err;
+      }
+
+      if (!multiResult.drafts || multiResult.drafts.length === 0) {
         throw new StageExecutionError(
-          `Content generation stage cannot run: strategy "${candidateStrategy.id}" or underlying opportunity "${underlyingOpp.id}" carries uncorroborated single-source warning.`,
+          'Content generation stage produced zero valid multi-format drafts.',
           'CONTENT_GENERATION',
           false
         );
       }
 
-      const genResult = await this.deps.contentGenerationEngine.generate({
-        strategy: candidateStrategy,
-      });
+      const generatedContentDraftIds: string[] = [];
+      const persistedDraftPayloads: Array<{
+        platform: string;
+        format: string;
+        content: any;
+      }> = [];
 
-      if (!genResult.content || !genResult.content.id) {
-        throw new StageExecutionError(
-          'Content generation stage failed to produce valid content draft.',
-          'CONTENT_GENERATION',
-          false
-        );
+      for (const item of multiResult.drafts) {
+        const content = item.content;
+        if (!content.qualityReport.claimSafetyPassed || !content.qualityReport.productFactsVerified) {
+          throw new StageExecutionError(
+            `Generated draft "${content.id}" failed safety/compliance checks: ${content.qualityReport.feedbackNotes.join('; ')}`,
+            'CONTENT_GENERATION',
+            false
+          );
+        }
+
+        const canonicalHash = computeCanonicalApprovalHash({
+          contentId: content.id,
+          version: content.version,
+          title: content.title,
+          hookText: content.hookText,
+          primaryBody: content.primaryBody,
+          caption: content.caption,
+          callToActionText: content.callToActionText,
+          keywordTrigger: content.keywordTrigger,
+          structuredContent: content.structuredContent,
+        });
+
+        if (this.deps.draftsRepo) {
+          const existingDraft = await this.deps.draftsRepo.getById(content.id);
+          if (!existingDraft) {
+            await this.deps.draftsRepo.create({
+              id: content.id,
+              workspaceId:
+                typeof cycle.metadata?.['workspaceId'] === 'string'
+                  ? (cycle.metadata['workspaceId'] as string)
+                  : null,
+              cycleId: cycle.id,
+              strategyId: candidateStrategy.id,
+              opportunityId: null,
+              platform: item.platform,
+              format: item.format,
+              status: 'PENDING_APPROVAL',
+              title: content.title,
+              hook: { hookText: content.hookText },
+              body: content.primaryBody,
+              caption: content.caption,
+              callToAction: content.callToActionText,
+              hashtags: content.hashtags,
+              visualSuggestions: content.visualSuggestions,
+              structuredContent: content.structuredContent as Record<string, unknown>,
+              payloadHash: canonicalHash,
+            });
+          }
+        }
+
+        generatedContentDraftIds.push(content.id);
+        persistedDraftPayloads.push({
+          platform: item.platform,
+          format: item.format,
+          content,
+        });
       }
-
-      const draftId = genResult.content.id;
 
       return {
         stageType: 'CONTENT_GENERATION',
         status: 'COMPLETED',
         outputReferences: {
-          generatedContent: genResult.content,
-          generatedContentDraftIds: [draftId],
+          generatedContent: persistedDraftPayloads[0]!.content,
+          generatedContentDrafts: persistedDraftPayloads,
+          generatedContentDraftIds,
+          skippedCombinations: multiResult.skippedCombinations,
+          brandId: activeBrand.profile.id,
         },
         nextStage,
       };
     }
 
-    // ----------------------------------------------------
-    // CAMPAIGN BRIEF PATH (Isolated P2 Stage 5 Eligibility & Multi-Format Persistence)
-    // ----------------------------------------------------
-    const hasStrategySensitiveWarning =
-      Array.isArray(candidateStrategy.warnings) &&
-      candidateStrategy.warnings.some(
-        (w: string) => w.toLowerCase().includes('sensitive') || w.toLowerCase().includes('crisis')
-      );
-    if (hasStrategySensitiveWarning) {
-      throw new StageExecutionError(
-        `Content generation stage cannot run: strategy "${candidateStrategy.id}" carries sensitive topic restrictions.`,
-        'CONTENT_GENERATION',
-        false
-      );
-    }
-
-    // Verify strategy claim safety on CampaignBrief inputs
-    const briefSafetyCheck = validateDraftCopySafety(
-      `${brief.businessName}\n${brief.productSummary}\n${brief.marketingObjective}\n${candidateStrategy.coreMessage?.keyTakeaway || ''}`
-    );
-    if (!briefSafetyCheck.isValid) {
-      throw new StageExecutionError(
-        `Content generation stage blocked by claim governance safety gate: ${briefSafetyCheck.warnings.join('; ')}`,
-        'CONTENT_GENERATION',
-        false
-      );
-    }
-
-    const provenance = candidateStrategy.strategyProvenance;
-    const isExplicitAssumptionAssisted =
-      provenance &&
-      typeof provenance === 'object' &&
-      provenance.isAssumptionAssisted === true &&
-      provenance.mode === 'ASSUMPTION_ASSISTED';
-
-    if (isBriefSynthesizedStrategy) {
-      // Synthesized directly from CampaignBrief (0 external opportunities): must carry valid ASSUMPTION_ASSISTED provenance
-      if (!isExplicitAssumptionAssisted) {
+    // 4. Pre-arbitration persona queries & validation
+    if (cycle.metadata && 'requirePersona' in cycle.metadata && cycle.metadata.requirePersona !== undefined) {
+      if (typeof cycle.metadata.requirePersona !== 'boolean') {
         throw new StageExecutionError(
-          `Content generation stage cannot run: brief-synthesized strategy "${candidateStrategy.id}" lacks valid ASSUMPTION_ASSISTED provenance.`,
-          'CONTENT_GENERATION',
-          false
-        );
-      }
-      // Ensure no sensitive/high-risk opportunities existed in Stage 3
-      const anySensitiveOpp = rawOpportunities.some(
-        (o: any) =>
-          o.lifecycle === 'MONITORING' ||
-          o.risk !== 'LOW' ||
-          o.warnings.some((w: string) => w.toLowerCase().includes('sensitive') || w.toLowerCase().includes('crisis'))
-      );
-      if (anySensitiveOpp) {
-        throw new StageExecutionError(
-          'Content generation stage cannot run: Stage 3 checkpoint contains sensitive or non-LOW-risk opportunity restrictions.',
-          'CONTENT_GENERATION',
-          false
-        );
-      }
-    } else {
-      // Derived from a Stage 3 opportunity: validate existence, sensitivity, LOW risk, and eligibility
-      const underlyingOpp = rawOpportunities.find((o: any) => o.id === candidateStrategy.opportunityId);
-      if (!underlyingOpp) {
-        throw new StageExecutionError(
-          `Content generation stage cannot run: strategy "${candidateStrategy.id}" references opportunity "${candidateStrategy.opportunityId}" which does not exist in Stage 3 checkpoint.`,
-          'CONTENT_GENERATION',
-          false
-        );
-      }
-
-      const isUnderlyingOppSensitive =
-        underlyingOpp.lifecycle === 'MONITORING' ||
-        underlyingOpp.risk === 'HIGH' ||
-        underlyingOpp.warnings.some((w: string) => w.toLowerCase().includes('sensitive') || w.toLowerCase().includes('crisis'));
-
-      if (isUnderlyingOppSensitive || underlyingOpp.risk !== 'LOW') {
-        throw new StageExecutionError(
-          `Content generation stage cannot run: strategy "${candidateStrategy.id}" references opportunity "${underlyingOpp.id}" with sensitive topic or non-low risk restrictions (risk: "${underlyingOpp.risk}", lifecycle: "${underlyingOpp.lifecycle}").`,
-          'CONTENT_GENERATION',
-          false
-        );
-      }
-
-      const isCorroboratedReady =
-        underlyingOpp.lifecycle === 'READY_FOR_STRATEGY' &&
-        !underlyingOpp.warnings.some((w: string) => w.toLowerCase().includes('uncorroborated') || w.toLowerCase().includes('single-source'));
-
-      if (!isCorroboratedReady && !isExplicitAssumptionAssisted) {
-        throw new StageExecutionError(
-          `Content generation stage cannot run: strategy "${candidateStrategy.id}" is neither backed by READY_FOR_STRATEGY corroboration (found "${underlyingOpp.lifecycle}") nor marked with valid ASSUMPTION_ASSISTED provenance.`,
+          'Invalid cycle metadata: "requirePersona" property must be a boolean.',
           'CONTENT_GENERATION',
           false
         );
       }
     }
+    const isPersonaRequired = Boolean(cycle.metadata?.requirePersona);
 
-    let multiResult;
-    try {
-      multiResult = await this.deps.contentGenerationEngine.generateMultiFormatForBrief({
-        strategy: candidateStrategy,
-        brief,
-      });
-    } catch (err: any) {
-      if (err instanceof UnsupportedPlatformFormatError) {
-        throw new StageExecutionError(err.message, 'CONTENT_GENERATION', false);
-      }
-      throw err;
-    }
-
-    if (!multiResult.drafts || multiResult.drafts.length === 0) {
-      throw new StageExecutionError(
-        'Content generation stage produced zero valid multi-format drafts.',
-        'CONTENT_GENERATION',
-        false
-      );
-    }
-
-    const generatedContentDraftIds: string[] = [];
-    const persistedDraftPayloads: Array<{
-      platform: string;
-      format: string;
-      content: any;
-    }> = [];
-
-    for (const item of multiResult.drafts) {
-      const content = item.content;
-      if (!content.qualityReport.claimSafetyPassed || !content.qualityReport.productFactsVerified) {
-        throw new StageExecutionError(
-          `Generated draft "${content.id}" failed safety/compliance checks: ${content.qualityReport.feedbackNotes.join('; ')}`,
-          'CONTENT_GENERATION',
-          false
-        );
-      }
-
-      const canonicalHash = computeCanonicalApprovalHash({
-        contentId: content.id,
-        version: content.version,
-        title: content.title,
-        hookText: content.hookText,
-        primaryBody: content.primaryBody,
-        caption: content.caption,
-        callToActionText: content.callToActionText,
-        keywordTrigger: content.keywordTrigger,
-        structuredContent: content.structuredContent,
-      });
-
-      if (this.deps.draftsRepo) {
-        const existingDraft = await this.deps.draftsRepo.getById(content.id);
-        if (!existingDraft) {
-          await this.deps.draftsRepo.create({
-            id: content.id,
-            workspaceId:
-              typeof cycle.metadata?.['workspaceId'] === 'string'
-                ? (cycle.metadata['workspaceId'] as string)
-                : null,
-            cycleId: cycle.id,
-            strategyId: candidateStrategy.id,
-            opportunityId: null, // Stage 3 opportunities are checkpointed in cycle_stages rather than marketing_opportunities table
-            platform: item.platform,
-            format: item.format,
-            status: 'PENDING_APPROVAL',
-            title: content.title,
-            hook: { hookText: content.hookText },
-            body: content.primaryBody,
-            caption: content.caption,
-            callToAction: content.callToActionText,
-            hashtags: content.hashtags,
-            visualSuggestions: content.visualSuggestions,
-            structuredContent: content.structuredContent as Record<string, unknown>,
-            payloadHash: canonicalHash,
-          });
+    const personaMap = new Map<string, any>();
+    if (isPersonaRequired && this.deps.brandMemoryRepo) {
+      try {
+        const personas = await this.deps.brandMemoryRepo.listAudiencePersonas(activeBrand.profile.id);
+        for (const p of personas) {
+          if (p && p.audienceKey) {
+            personaMap.set(p.audienceKey, p);
+          }
         }
+      } catch (err) {
+        throw this.classifyDatabaseError(err, 'CONTENT_GENERATION', 'audience_persona_lookup');
       }
+    }
 
-      generatedContentDraftIds.push(content.id);
-      persistedDraftPayloads.push({
-        platform: item.platform,
-        format: item.format,
-        content,
-      });
+    // 5. Deterministic Strategy Arbitration
+    const evaluatedAt = new Date().toISOString();
+    const arbitrationResult = StrategyArbitrator.arbitrate({
+      rawStrategies,
+      rawOpportunities,
+      activeBrandId: activeBrand.profile.id,
+      requirePersona: isPersonaRequired,
+      personaMap: isPersonaRequired ? personaMap : undefined,
+      brandMemoryRepoConfigured: Boolean(this.deps.brandMemoryRepo),
+      audienceKey: typeof cycle.metadata?.audienceKey === 'string' ? cycle.metadata.audienceKey : null,
+      evaluatedAt,
+    });
+
+    if (!arbitrationResult.selectedStrategy) {
+      const stageError = new StageExecutionError(
+        'Content generation stage cannot run: no eligible strategy candidate selected during arbitration.',
+        'CONTENT_GENERATION',
+        false
+      );
+      (stageError as any).cause = { selectionRationale: arbitrationResult.rationale };
+      throw stageError;
+    }
+
+    const candidateStrategy = arbitrationResult.selectedStrategy;
+
+    // 6. Resolve Active Audience Persona (handles optional persona when requirePersona is false)
+    const activePersona = await this.resolveActiveAudiencePersona(
+      activeBrand.profile.id,
+      candidateStrategy,
+      cycle,
+      'CONTENT_GENERATION'
+    );
+
+    // 7. Generate content with selected candidate
+    const genResult = await this.deps.contentGenerationEngine.generate({
+      strategy: candidateStrategy,
+      brandVoice: activeBrand.voice,
+      audiencePersona: activePersona ?? undefined,
+    });
+
+    if (!genResult.content || !genResult.content.id) {
+      throw new StageExecutionError(
+        'Content generation stage failed to produce valid content draft.',
+        'CONTENT_GENERATION',
+        false
+      );
+    }
+
+    const draftId = genResult.content.id;
+
+    // 8. Pre-persistence validation of selection rationale
+    const validatedRationale = StrategySelectionRationaleSchema.parse(
+      toCanonicalSelectionRationale(arbitrationResult.rationale)
+    );
+
+    const outputReferences: Record<string, any> = {
+      generatedContent: genResult.content,
+      generatedContentDraftIds: [draftId],
+      brandId: activeBrand.profile.id,
+      audienceKey: candidateStrategy.targetAudience,
+      personaApplied: Boolean(activePersona),
+      strategySelectionRationale: validatedRationale,
+    };
+    if (genResult.warnings && genResult.warnings.length > 0) {
+      outputReferences.warnings = genResult.warnings;
     }
 
     return {
       stageType: 'CONTENT_GENERATION',
       status: 'COMPLETED',
-      outputReferences: {
-        generatedContent: persistedDraftPayloads[0]!.content,
-        generatedContentDrafts: persistedDraftPayloads,
-        generatedContentDraftIds,
-        skippedCombinations: multiResult.skippedCombinations,
-      },
+      outputReferences,
       nextStage,
     };
   }
@@ -1129,8 +1514,17 @@ export class StageRunner {
   private async runHumanApprovalStage(
     cycle: MarketingCycle,
     nextStage: CycleStageType | null,
-    options?: StartCycleInput
+    options?: StageExecutionOptions
   ): Promise<StageExecutionResult> {
+    if (options?.abortSignal?.aborted) {
+      throw new CycleExecutionAbortedError('Aborted before executing HUMAN_APPROVAL stage');
+    }
+
+    const workerFencing =
+      options?.fencingContext || options?.workerFencing
+        ? this.resolveWorkerFencing(cycle, options)
+        : undefined;
+
     const stage5 = await this.deps.cycleRepo.getStageByType(cycle.id, 'CONTENT_GENERATION');
     const multiDrafts = stage5?.outputReferences?.generatedContentDrafts as
       | Array<{ platform: string; format: string; content: any }>
@@ -1348,34 +1742,55 @@ export class StageRunner {
         try {
           const existingDraft = await this.deps.draftsRepo.getById(draftId);
           if (!existingDraft) {
-            await this.deps.draftsRepo.create({
-              id: draftId,
-              platform: 'INSTAGRAM',
-              format: 'POST',
-              status: 'PENDING_APPROVAL',
-              hook: { hookText: canonicalPayload.hookText ?? 'Hook' },
-              body: canonicalPayload.primaryBody ?? 'Body',
-              callToAction: canonicalPayload.callToActionText ?? 'CTA',
-              hashtags: generatedContent?.hashtags ?? [],
-              visualSuggestions: generatedContent?.visualSuggestions ?? [],
-              payloadHash: canonicalHash,
-            });
+            if (options?.abortSignal?.aborted) {
+              throw new CycleExecutionAbortedError('Aborted before creating content draft in HUMAN_APPROVAL');
+            }
+            await this.deps.draftsRepo.create(
+              {
+                id: draftId,
+                platform: 'INSTAGRAM',
+                format: 'POST',
+                status: 'PENDING_APPROVAL',
+                hook: { hookText: canonicalPayload.hookText || 'Hook' },
+                body: canonicalPayload.primaryBody || 'Body',
+                callToAction: canonicalPayload.callToActionText || 'CTA',
+                hashtags: generatedContent?.hashtags ?? [],
+                visualSuggestions: generatedContent?.visualSuggestions ?? [],
+                payloadHash: canonicalHash,
+              },
+              workerFencing,
+              options?.testHooks
+            );
           }
-        } catch {
+        } catch (err) {
+          if (err instanceof StageMutationFencedError || err instanceof CycleExecutionAbortedError) {
+            throw err;
+          }
           // Ignore if draft already exists
         }
       }
 
-      approvalReq = await this.deps.approvalRepo.create({
-        draftId,
-        actionType: 'PUBLISH_SOCIAL_POST',
-        payload: canonicalPayload,
-        payloadHash: canonicalHash,
-        status: 'PENDING',
-      });
+      if (options?.abortSignal?.aborted) {
+        throw new CycleExecutionAbortedError('Aborted before creating approval request in HUMAN_APPROVAL');
+      }
+
+      approvalReq = await this.deps.approvalRepo.create(
+        {
+          draftId,
+          actionType: 'PUBLISH_SOCIAL_POST',
+          payload: canonicalPayload,
+          payloadHash: canonicalHash,
+          status: 'PENDING',
+        },
+        workerFencing,
+        options?.testHooks
+      );
     }
 
     if (options?.mockSimulations?.autoApproveHumanReview && approvalReq.status === 'PENDING') {
+      if (options?.abortSignal?.aborted) {
+        throw new CycleExecutionAbortedError('Aborted before submitting automated simulation approval');
+      }
       approvalReq = await this.deps.approvalService.submitDecision(
         {
           approvalId: approvalReq.id,
@@ -1383,6 +1798,8 @@ export class StageRunner {
           reviewerId: 'human_operator_reviewer',
           expectedPayloadHash: approvalReq.payloadHash,
           feedback: 'Auto-approved in simulation',
+          workerFencing,
+          testHooks: options?.testHooks,
         },
         {
           subject: 'human_operator_reviewer',
@@ -1441,7 +1858,8 @@ export class StageRunner {
   // ----------------------------------------------------
   private async runExecutionStage(
     cycle: MarketingCycle,
-    nextStage: CycleStageType | null
+    nextStage: CycleStageType | null,
+    options?: StageExecutionOptions
   ): Promise<StageExecutionResult> {
     const hasBrief = this.extractCampaignBrief(cycle) !== null;
     if (
@@ -1454,6 +1872,15 @@ export class StageRunner {
         false
       );
     }
+
+    if (options?.abortSignal?.aborted) {
+      throw new CycleExecutionAbortedError('Aborted before executing EXECUTION stage');
+    }
+
+    const workerFencing =
+      options?.fencingContext || options?.workerFencing
+        ? this.resolveWorkerFencing(cycle, options)
+        : undefined;
 
     const isDryRunExport = cycle.metadata?.['executionMode'] === 'DRY_RUN_EXPORT';
     if (isDryRunExport) {
@@ -1552,6 +1979,10 @@ export class StageRunner {
       );
     }
 
+    if (options?.abortSignal?.aborted) {
+      throw new CycleExecutionAbortedError('Aborted before enqueueing action in EXECUTION stage');
+    }
+
     const outboxResult = await this.deps.executionGateway.enqueueAction({
       actionType: 'PUBLISH_SOCIAL_POST',
       approvalId: approval.id,
@@ -1560,6 +1991,8 @@ export class StageRunner {
       channel: (cycle.scope.channel as any) || 'INSTAGRAM',
       correlationId: cycle.correlationId,
       cycleId: cycle.id,
+      workerFencing,
+      testHooks: options?.testHooks,
     });
 
     return {
@@ -1577,8 +2010,12 @@ export class StageRunner {
   // ----------------------------------------------------
   private async runMeasurementStage(
     cycle: MarketingCycle,
-    nextStage: CycleStageType | null
+    nextStage: CycleStageType | null,
+    options?: StageExecutionOptions
   ): Promise<StageExecutionResult> {
+    if (options?.abortSignal?.aborted) {
+      throw new CycleExecutionAbortedError('Stage execution aborted before MEASUREMENT mutations.');
+    }
     if (cycle.metadata?.['executionMode'] === 'DRY_RUN_EXPORT') {
       return {
         stageType: 'MEASUREMENT',
@@ -1591,6 +2028,10 @@ export class StageRunner {
         cycleStateChange: 'COMPLETED',
       };
     }
+    const workerFencing =
+      options?.fencingContext || options?.workerFencing
+        ? this.resolveWorkerFencing(cycle, options)
+        : undefined;
 
     const draftId = cycle.generatedContentDraftIds[0] || 'draft_default_001';
     const actionId = cycle.outboxMessageIds[0] || 'act_default_001';
@@ -1715,7 +2156,15 @@ export class StageRunner {
           });
         }
 
-        await this.deps.telemetryObservationRepo.scheduleCheckpoints(schedulesToCreate);
+        if (options?.abortSignal?.aborted) {
+          throw new CycleExecutionAbortedError('Stage execution aborted before scheduling telemetry checkpoints.');
+        }
+
+        await this.deps.telemetryObservationRepo.scheduleCheckpoints(
+          schedulesToCreate,
+          workerFencing,
+          options?.testHooks
+        );
         schedules = await this.deps.telemetryObservationRepo.listSchedulesForAction(actionId);
       }
 
@@ -1852,6 +2301,10 @@ export class StageRunner {
     }
 
     // 4. Honest mock/simulation fallback when neither observer repo nor client is wired
+    if (options?.abortSignal?.aborted) {
+      throw new CycleExecutionAbortedError('Stage execution aborted before recording mock telemetry observation.');
+    }
+
     const obs = await this.deps.measurementRepo.recordObservation({
       actionId,
       channel: (cycle.scope.channel as any) || 'INSTAGRAM',
@@ -1872,7 +2325,7 @@ export class StageRunner {
         observationPeriodStart: windowStart,
         observationPeriodEnd: windowEnd,
       },
-    });
+    }, workerFencing, options?.testHooks);
 
     return {
       stageType: 'MEASUREMENT',
@@ -1889,20 +2342,49 @@ export class StageRunner {
   // ----------------------------------------------------
   private async runLearningStage(
     cycle: MarketingCycle,
-    nextStage: CycleStageType | null
+    nextStage: CycleStageType | null,
+    options?: StageExecutionOptions
   ): Promise<StageExecutionResult> {
+    if (options?.abortSignal?.aborted) {
+      throw new CycleExecutionAbortedError('Stage execution aborted before LEARNING stage.');
+    }
+    const workerFencing =
+      options?.fencingContext || options?.workerFencing
+        ? this.resolveWorkerFencing(cycle, options)
+        : undefined;
+
     const draftId = cycle.generatedContentDraftIds[0] || 'draft_default_001';
     const actionId = cycle.outboxMessageIds[0] || 'act_default_001';
 
     let evaluation: PerformanceEvaluation;
     try {
+      if (options?.abortSignal?.aborted) {
+        throw new CycleExecutionAbortedError('Stage execution aborted before evaluateAction.');
+      }
       evaluation = await this.deps.performanceEvaluator.evaluateAction({
         actionId,
         contentId: draftId,
         channel: cycle.scope.channel || 'INSTAGRAM',
         funnelStage: 'BOFU_CONVERSION',
+        workerFencing,
+        testHooks: options?.testHooks,
       });
-    } catch {
+    } catch (evalErr: unknown) {
+      if (
+        evalErr instanceof CycleExecutionAbortedError ||
+        evalErr instanceof StageMutationFencedError ||
+        evalErr instanceof CycleStateMutationFencedError ||
+        evalErr instanceof CycleStreamEpochMismatchError ||
+        (evalErr as any)?.name === 'CycleExecutionAbortedError' ||
+        (evalErr as any)?.name === 'StageMutationFencedError' ||
+        (evalErr as any)?.name === 'CycleStateMutationFencedError' ||
+        (evalErr as any)?.name === 'CycleStreamEpochMismatchError'
+      ) {
+        throw evalErr;
+      }
+      if (options?.abortSignal?.aborted) {
+        throw new CycleExecutionAbortedError('Stage execution aborted before fallback saveEvaluation.');
+      }
       // Fallback baseline evaluation if no prior baseline was matched
       evaluation = await this.deps.evaluationRepo.saveEvaluation({
         actionId,
@@ -1916,7 +2398,7 @@ export class StageRunner {
         performanceGrade: 'STRONG_OUTPERFORMER',
         evidenceStrength: 'STRONG',
         supportingObservationIds: cycle.observationIds,
-      });
+      }, workerFencing, options?.testHooks);
     }
 
     const learning = await this.deps.learningEngine.extractLearning({

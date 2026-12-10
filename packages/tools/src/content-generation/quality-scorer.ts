@@ -1,4 +1,5 @@
 import type { ContentStrategy } from '../content-strategy/types.js';
+import type { AudiencePersona } from '@infloura/schemas';
 import type {
   BrandVoiceConfig,
   ContentQualityReport,
@@ -10,6 +11,56 @@ import { validateCopyClaims } from './claim-validator.js';
 import { validateProductFactCompliance } from './product-facts.js';
 import { evaluateBrandVoiceCompliance } from './brand-voice.js';
 
+export interface AudienceExclusionValidationResult {
+  isValid: boolean;
+  violations: string[];
+  feedbackNotes: string[];
+  deduction: number;
+}
+
+/**
+ * Validate that draft copy does not violate persona exclusions
+ */
+export function validateAudienceExclusions(
+  text: string,
+  persona?: AudiencePersona
+): AudienceExclusionValidationResult {
+  if (!persona || !Array.isArray(persona.exclusions) || persona.exclusions.length === 0) {
+    return {
+      isValid: true,
+      violations: [],
+      feedbackNotes: [],
+      deduction: 0,
+    };
+  }
+
+  const normalizedText = text.toLowerCase();
+  const violations: string[] = [];
+
+  for (const rawExclusion of persona.exclusions) {
+    const exclusion = (typeof rawExclusion === 'string' ? rawExclusion : '').trim();
+    if (!exclusion) continue;
+    const normalizedExclusion = exclusion.toLowerCase();
+    if (normalizedText.includes(normalizedExclusion)) {
+      if (!violations.includes(exclusion)) {
+        violations.push(exclusion);
+      }
+    }
+  }
+
+  const deduction = Math.min(violations.length * 20, 40);
+  const feedbackNotes = violations.map(
+    (v) => `Audience persona exclusion violation: content contains forbidden phrase "${v}".`
+  );
+
+  return {
+    isValid: violations.length === 0,
+    violations,
+    feedbackNotes,
+    deduction,
+  };
+}
+
 /**
  * Deterministically evaluate generated draft copy quality
  */
@@ -19,7 +70,8 @@ export function evaluateContentQuality(
   _contentType: ContentType,
   brandVoice: BrandVoiceConfig,
   verifiedFacts?: VerifiedProductFact[],
-  constraints?: FormatConstraintConfig
+  constraints?: FormatConstraintConfig,
+  audiencePersona?: AudiencePersona
 ): ContentQualityReport {
   const feedbackNotes: string[] = [];
 
@@ -34,6 +86,10 @@ export function evaluateContentQuality(
   // 3. Brand Voice Check
   const voiceCheck = evaluateBrandVoiceCompliance(fullCopyText, brandVoice);
   feedbackNotes.push(...voiceCheck.feedbackNotes);
+
+  // 3b. Audience Persona Exclusions Check
+  const exclusionCheck = validateAudienceExclusions(fullCopyText, audiencePersona);
+  feedbackNotes.push(...exclusionCheck.feedbackNotes);
 
   // 4. Format Compliance Check
   let formatCompliancePassed = true;
@@ -60,6 +116,7 @@ export function evaluateContentQuality(
   if (!factCheck.isValid) overall -= 25;
   if (!voiceCheck.isCompliant) overall -= 15;
   if (!formatCompliancePassed) overall -= 20;
+  if (!exclusionCheck.isValid) overall -= exclusionCheck.deduction;
 
   const overallScore = Math.max(0, Math.min(100, overall));
 

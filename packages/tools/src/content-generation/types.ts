@@ -44,6 +44,7 @@ export type MultiFormatDraftItem = z.infer<typeof MultiFormatDraftItemSchema>;
 export type SkippedCombination = z.infer<typeof SkippedCombinationSchema>;
 export type MultiFormatGenerationInput = z.input<typeof MultiFormatGenerationInputSchema>;
 export type MultiFormatGenerationResult = z.infer<typeof MultiFormatGenerationResultSchema>;
+export type { AudiencePersona, BrandProfile, BrandVoiceTone } from '@infloura/schemas';
 
 export interface IContentGenerationEngine {
   generate(input: ContentGenerationInput): Promise<ContentGenerationResult>;

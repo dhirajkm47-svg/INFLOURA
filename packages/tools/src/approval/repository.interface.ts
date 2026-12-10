@@ -15,7 +15,11 @@ export interface ApprovalFilterOptions {
 }
 
 export interface IApprovalRepository {
-  create(input: CreateApprovalRequestInput & { id?: string }): Promise<ApprovalRequest>;
+  create(
+    input: CreateApprovalRequestInput & { id?: string },
+    workerFencing?: any,
+    testHooks?: any
+  ): Promise<ApprovalRequest>;
   getById(id: string): Promise<ApprovalRequest | null>;
   getByDraftId(draftId: string): Promise<ApprovalRequest | null>;
   list(options?: ApprovalFilterOptions): Promise<ApprovalRequest[]>;

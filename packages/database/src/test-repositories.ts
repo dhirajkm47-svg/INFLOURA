@@ -204,7 +204,10 @@ export async function runRepositoryTests(): Promise<{
       throw new Error(`Test 8 Failed: Outbox double-claimed an already locked event`);
     }
     // Mark as sent
-    const sentEvent = await outboxRepo.markSent(outboxEvent.id);
+    const sentEvent = await outboxRepo.markSent(outboxEvent.id, {
+      claimToken: claimedFirst[0]!.claimToken!,
+      expectedClaimEpoch: claimedFirst[0]!.claimEpoch!,
+    });
     if (!sentEvent || sentEvent.status !== 'SENT') {
       throw new Error(`Test 8 Failed: Outbox markSent mismatch`);
     }
@@ -232,6 +235,20 @@ export async function runRepositoryTests(): Promise<{
 
     // Test 10: SqliteCycleRepository Cycle CRUD + State Transitions
     const cycleRepo = new SqliteCycleRepository(instance.db);
+    const nowIso10 = new Date().toISOString();
+    const expiresAtIso10 = new Date(Date.now() + 300_000).toISOString();
+    instance.sqlite.prepare(`
+      INSERT INTO worker_process_leases (
+        role, owner_instance_id, process_id, hostname,
+        lease_epoch, lease_expires_at, created_at, updated_at
+      ) VALUES ('EXECUTION_WORKER', 'inst_repo_test', 1234, 'localhost', 1, ?, ?, ?)
+      ON CONFLICT(role) DO UPDATE SET
+        owner_instance_id = 'inst_repo_test',
+        lease_epoch = 1,
+        lease_expires_at = ?,
+        updated_at = ?
+    `).run(expiresAtIso10, nowIso10, nowIso10, expiresAtIso10, nowIso10);
+
     const cycle = await cycleRepo.createCycle({
       triggerType: 'SCHEDULED_CRON',
       correlationId: 'corr_test_10',
@@ -247,9 +264,23 @@ export async function runRepositoryTests(): Promise<{
     if (!cycleByIdem || cycleByIdem.id !== cycle.id) {
       throw new Error(`Test 10 Failed: Cycle idempotency lookup mismatch`);
     }
+
+    const lockKey10 = 'lock_scope_CREATORS_INSTAGRAM';
+    await cycleRepo.acquireLock(lockKey10, cycle.id, 300_000, {
+      instanceId: 'inst_repo_test',
+      processEpoch: 1,
+      daemonRole: 'EXECUTION_WORKER',
+    });
+
     const updatedCycle = await cycleRepo.updateCycleState(cycle.id, 'RUNNING', {
       startedAt: new Date().toISOString(),
       currentStage: 'RESEARCH',
+    }, {
+      instanceId: 'inst_repo_test',
+      processEpoch: 1,
+      daemonRole: 'EXECUTION_WORKER',
+      expectedPriorState: 'CREATED',
+      expectedLockEpoch: 1,
     });
     if (updatedCycle.state !== 'RUNNING' || updatedCycle.currentStage !== 'RESEARCH') {
       throw new Error(`Test 10 Failed: Cycle state update mismatch`);
@@ -279,6 +310,13 @@ export async function runRepositoryTests(): Promise<{
       status: 'COMPLETED',
       completedAt: new Date().toISOString(),
       outputReferences: { researchSignalIds: ['sig_1', 'sig_2'] },
+    }, {
+      cycleId: cycle.id,
+      instanceId: 'inst_repo_test',
+      processEpoch: 1,
+      daemonRole: 'EXECUTION_WORKER',
+      expectedStageStatus: 'PENDING',
+      expectedLockEpoch: 1,
     });
     if (updatedStage.status !== 'COMPLETED' || !updatedStage.outputReferences.researchSignalIds) {
       throw new Error(`Test 11 Failed: Stage update mismatch`);
@@ -287,6 +325,13 @@ export async function runRepositoryTests(): Promise<{
     if (allStages.length !== 1 || allStages[0]?.id !== stage1.id) {
       throw new Error(`Test 11 Failed: Cycle stages list mismatch`);
     }
+    // Release the test 10/11 lock so subsequent lock tests can acquire lock_scope_CREATORS_INSTAGRAM
+    await cycleRepo.releaseLock(lockKey10, cycle.id, {
+      instanceId: 'inst_repo_test',
+      processEpoch: 1,
+      lockEpoch: 1,
+      daemonRole: 'EXECUTION_WORKER',
+    });
     testsPassed++;
 
     // Test 12: SqliteCycleRepository Event Audit Ledger Append + Query
