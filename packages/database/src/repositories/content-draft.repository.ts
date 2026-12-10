@@ -227,7 +227,7 @@ export class SqliteContentDraftRepository implements IContentDraftRepository {
         newRecord.callToAction,
         JSON.stringify(newRecord.hashtags),
         JSON.stringify(newRecord.visualSuggestions),
-        newRecord.structuredContent ? JSON.stringify(newRecord.structuredContent) : null,
+        newRecord.structuredContent,
         newRecord.mediaAsset ? JSON.stringify(newRecord.mediaAsset) : null,
         newRecord.mediaFilename,
         newRecord.payloadHash,

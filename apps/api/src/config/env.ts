@@ -147,6 +147,10 @@ export const EnvConfigSchema = z
       .transform((val) => val === true || val === 'true')
       .optional(),
     INFLOURA_BACKUP_NAMESPACE: z.string().min(1).optional(),
+    INFLOURA_DEMO_READONLY_ACCESS_ENABLED: z
+      .union([z.boolean(), z.string()])
+      .transform((val) => val === true || val === 'true')
+      .optional(),
   })
   .superRefine((data, ctx) => {
     if (data.INFLOURA_MEDIA_STORAGE_PROVIDER === 'r2') {
@@ -312,6 +316,9 @@ export function loadConfig(overrides?: Partial<EnvConfig>): EnvConfig {
       overrides?.INFLOURA_BACKUP_R2_UPLOAD_ENABLED ?? process.env.INFLOURA_BACKUP_R2_UPLOAD_ENABLED,
     INFLOURA_BACKUP_NAMESPACE:
       overrides?.INFLOURA_BACKUP_NAMESPACE ?? process.env.INFLOURA_BACKUP_NAMESPACE,
+    INFLOURA_DEMO_READONLY_ACCESS_ENABLED:
+      overrides?.INFLOURA_DEMO_READONLY_ACCESS_ENABLED ??
+      process.env.INFLOURA_DEMO_READONLY_ACCESS_ENABLED,
   };
 
   const parseResult = EnvConfigSchema.safeParse(rawConfig);

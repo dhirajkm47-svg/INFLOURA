@@ -336,7 +336,7 @@ export const DraftReviewCard: React.FC<DraftReviewCardProps> = ({
               </div>
             </div>
           </div>
-        ) : isReelDraft ? (
+        ) : isReelDraft && isPending ? (
           /* Render Reel Prompt Card for drafts without media */
           <div className="p-4 rounded-xl bg-slate-950/70 border border-dashed border-slate-800 flex flex-col sm:flex-row items-center justify-between gap-4">
             <div className="flex items-center gap-3">

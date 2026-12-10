@@ -100,7 +100,11 @@ export async function createStandaloneWorker(
     initializeSchema(dbInstance);
   }
 
-  const context = createApplicationContext({ dbInstance });
+  const allowImmediateDevWindow = process.env['NODE_ENV'] !== 'production';
+  const context = createApplicationContext({
+    dbInstance,
+    allowImmediateDevWindow,
+  });
 
   const resolvedMediaDir = path.resolve(config.INFLOURA_MANAGED_MEDIA_DIR);
   const mediaRuntime = await createMediaRuntimeCore({

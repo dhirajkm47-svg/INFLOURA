@@ -54,7 +54,24 @@ export class ApiClientError extends Error {
 export const STORAGE_KEY_API_KEY = 'infloura_operator_api_key';
 
 let inMemoryApiKey: string | null = null;
-const unauthorizedListeners = new Set<() => void>();
+let currentSessionEpoch = 1;
+const unauthorizedListeners = new Set<(originEpoch?: number) => void>();
+
+/**
+ * Returns the monotonic session epoch incremented on every credential change or explicit invalidation.
+ */
+export function getSessionEpoch(): number {
+  return currentSessionEpoch;
+}
+
+/**
+ * Advances and returns the monotonic session epoch so in-flight responses from prior sessions
+ * cannot invalidate or corrupt the new session.
+ */
+export function advanceSessionEpoch(): number {
+  currentSessionEpoch += 1;
+  return currentSessionEpoch;
+}
 
 /**
  * Retrieves the stored API key from memory or sessionStorage (tab-scoped).
@@ -83,6 +100,7 @@ export function getStoredApiKey(): string | null {
 export function setStoredApiKey(key: string | null): void {
   const sanitized = key ? key.trim() : null;
   inMemoryApiKey = sanitized;
+  advanceSessionEpoch();
   if (typeof window !== 'undefined' && typeof window.sessionStorage !== 'undefined') {
     try {
       if (sanitized) {
@@ -104,10 +122,10 @@ export function clearStoredApiKey(): void {
 }
 
 /**
- * Registers a listener to be notified when any API request receives a 401 Unauthorized response.
+ * Registers a listener to be notified when any active-session API request receives a 401 Unauthorized response.
  * Returns an unsubscribe callback.
  */
-export function onUnauthorized(listener: () => void): () => void {
+export function onUnauthorized(listener: (originEpoch?: number) => void): () => void {
   unauthorizedListeners.add(listener);
   return () => {
     unauthorizedListeners.delete(listener);
@@ -116,11 +134,15 @@ export function onUnauthorized(listener: () => void): () => void {
 
 /**
  * Notifies all registered listeners of a 401 Unauthorized response.
+ * Suppresses stale notifications whose originating session epoch is no longer active.
  */
-export function notifyUnauthorized(): void {
+export function notifyUnauthorized(originEpoch?: number): void {
+  if (originEpoch !== undefined && originEpoch !== currentSessionEpoch) {
+    return;
+  }
   for (const listener of unauthorizedListeners) {
     try {
-      listener();
+      listener(originEpoch);
     } catch {
       // Ignore listener error to prevent blocking request error handling
     }
@@ -166,6 +188,7 @@ async function executeRequest(
   const normalizedPath = path.startsWith('/') ? path : `/${path}`;
   const url = `${API_BASE_URL}${normalizedPath}`;
 
+  const requestSessionEpoch = currentSessionEpoch;
   const headers = buildAuthHeaders(options.headers as Record<string, string> | undefined);
 
   let response: Response;
@@ -182,9 +205,9 @@ async function executeRequest(
     );
   }
 
-  // Handle 401 Unauthorized distinctly: notify listeners without endless loops
+  // Handle 401 Unauthorized distinctly, preserving originating session epoch to ignore stale cross-session 401s
   if (response.status === 401) {
-    notifyUnauthorized();
+    notifyUnauthorized(requestSessionEpoch);
   }
 
   let body: any;

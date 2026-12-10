@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import {
   CampaignBriefSchema,
   DryRunExportArtifactSchema,
@@ -8,6 +9,10 @@ import {
   STATIC_INSTAFLOW_BRAND_PROFILE,
   StrategySelectionRationaleSchema,
   toCanonicalSelectionRationale,
+  CreateRawSignalInputSchema,
+  CreateTrendRecordInputSchema,
+  CreateMarketingOpportunityInputSchema,
+  IsoDateTimeSchema,
   type BrandProfile,
   type BrandVoiceConfig,
   type AudiencePersona,
@@ -18,6 +23,10 @@ import {
   type IntelligenceReport,
   type MarketingCycle,
   type PerformanceEvaluation,
+  type ContentPlatform,
+  type ContentFormat,
+  type OpportunityStatus,
+  type ContentPillar,
 } from '@infloura/schemas';
 import { normalizeDomainString } from '../trend-intelligence/scoring.js';
 import type { DistributionChannel } from '../content-strategy/types.js';
@@ -31,6 +40,9 @@ import {
   StageMutationFencedError,
   type WorkerFencingContext,
   type IBrandMemoryRepository,
+  type IRawSignalRepository,
+  type ITrendRepository,
+  type IOpportunityRepository,
 } from '@infloura/database';
 import { CycleStateMachine } from './state-machine.js';
 
@@ -97,6 +109,9 @@ export interface StageRunnerDependencies {
   learningRepo: ILearningRepository;
   experimentRepo: IExperimentRepository;
   draftsRepo?: import('@infloura/database').IContentDraftRepository | undefined;
+  signalsRepo?: IRawSignalRepository | undefined;
+  trendsRepo?: ITrendRepository | undefined;
+  opportunitiesRepo?: IOpportunityRepository | undefined;
   optimizationEngine: OptimizationEngine;
   policyRegistry?: PolicyRegistry | undefined;
   instaFlowClient?: IInstaFlowClient | undefined;
@@ -110,6 +125,172 @@ export interface SanitizedDatabaseErrorCause {
   readonly operation: 'brand_profile_lookup' | 'default_brand_lookup' | 'audience_persona_lookup';
   readonly code: string;
   readonly category: 'DATABASE_LOCK_TIMEOUT' | 'DATABASE_FATAL_IO' | 'DATABASE_UNEXPECTED_FAILURE';
+}
+
+function isSqliteConstraintError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const record = err as { code?: unknown; message?: unknown };
+  const code = typeof record.code === 'string' ? record.code : '';
+  const msg = typeof record.message === 'string' ? record.message : '';
+  return (
+    code === 'SQLITE_CONSTRAINT' ||
+    code === 'SQLITE_CONSTRAINT_PRIMARYKEY' ||
+    code === 'SQLITE_CONSTRAINT_UNIQUE' ||
+    /UNIQUE constraint failed|PRIMARY KEY constraint failed/i.test(msg)
+  );
+}
+
+async function persistIdempotentById<T>(
+  getById: (id: string) => Promise<T | null>,
+  create: () => Promise<T>,
+  id: string
+): Promise<T> {
+  const existing = await getById(id);
+  if (existing) {
+    return existing;
+  }
+  try {
+    return await create();
+  } catch (err: unknown) {
+    if (isSqliteConstraintError(err)) {
+      const winner = await getById(id);
+      if (winner) {
+        return winner;
+      }
+    }
+    throw err;
+  }
+}
+
+function buildDeterministicRepoId(prefix: string, ...parts: string[]): string {
+  const digest = crypto.createHash('sha256').update(parts.join('::')).digest('hex').slice(0, 24);
+  return `${prefix}_${digest}`;
+}
+
+function mapOpportunityLifecycleToDbStatus(lifecycle: string): OpportunityStatus {
+  switch (lifecycle) {
+    case 'READY_FOR_STRATEGY':
+      return 'SELECTED';
+    case 'CONVERTED':
+      return 'DRAFTED';
+    case 'REJECTED':
+    case 'EXPIRED':
+      return 'ARCHIVED';
+    case 'IDENTIFIED':
+    case 'QUALIFIED':
+    case 'MONITORING':
+    default:
+      return 'IDENTIFIED';
+  }
+}
+
+function mapOpportunityToDbContentPillar(opportunity: {
+  opportunityType?: string;
+  primaryOutcome?: string;
+  recommendedDirection?: { strategicDirection?: string };
+}): ContentPillar {
+  const oppType = opportunity.opportunityType || '';
+  const direction = opportunity.recommendedDirection?.strategicDirection || '';
+
+  if (
+    oppType === 'EDUCATIONAL_AUTHORITY' ||
+    oppType === 'CONTENT' ||
+    direction === 'CREATE_EDUCATIONAL_CONTENT'
+  ) {
+    return 'EDUCATIONAL';
+  }
+  if (
+    oppType === 'FEATURE_SPOTLIGHT' ||
+    oppType === 'PRODUCT_MARKETING' ||
+    oppType === 'POSITIONING' ||
+    oppType === 'PAIN_POINT_SOLUTION' ||
+    direction === 'POSITION_INSTAFLOW_AROUND_TREND'
+  ) {
+    return 'PRODUCT_LED_GROWTH';
+  }
+  if (
+    oppType === 'INDUSTRY_COMMENTARY' ||
+    oppType === 'CONTRAST_POSITIONING' ||
+    oppType === 'TREND_JACKING' ||
+    oppType === 'AUDIENCE'
+  ) {
+    return 'THOUGHT_LEADERSHIP';
+  }
+  if (
+    oppType === 'DEMAND_CAPTURE' ||
+    oppType === 'DISTRIBUTION' ||
+    direction === 'CAPTURE_EXISTING_DEMAND'
+  ) {
+    return 'DIRECT_CONVERSION';
+  }
+
+  switch (opportunity.primaryOutcome) {
+    case 'SIGNUPS':
+    case 'ACTIVATED_USERS':
+    case 'PAID_CONVERSIONS':
+      return 'DIRECT_CONVERSION';
+    case 'INSTAGRAM_CONNECTIONS':
+      return 'PRODUCT_LED_GROWTH';
+    default:
+      return 'EDUCATIONAL';
+  }
+}
+
+function mapChannelToContentPlatform(channel?: string | null): ContentPlatform {
+  switch (channel) {
+    case 'LINKEDIN':
+      return 'LINKEDIN';
+    case 'YOUTUBE':
+    case 'YOUTUBE_SHORTS':
+      return 'YOUTUBE_SHORTS';
+    case 'WEBSITE':
+    case 'BLOG':
+      return 'BLOG';
+    case 'TWITTER':
+    case 'X_TWITTER':
+      return 'X_TWITTER';
+    case 'NEWSLETTER':
+      return 'NEWSLETTER';
+    case 'INSTAGRAM':
+    default:
+      return 'INSTAGRAM';
+  }
+}
+
+function mapContentFormatToDraftFormat(
+  format?: string | null,
+  contentType?: string | null
+): ContentFormat {
+  if (
+    contentType === 'INSTAGRAM_REEL' ||
+    contentType === 'YOUTUBE_SHORT' ||
+    format === 'SHORT_FORM_VIDEO' ||
+    format === 'SHORT_VIDEO_SCRIPT' ||
+    format === 'REEL'
+  ) {
+    return 'SHORT_VIDEO_SCRIPT';
+  }
+  if (
+    contentType === 'INSTAGRAM_CAROUSEL' ||
+    contentType === 'LINKEDIN_CAROUSEL' ||
+    format === 'CAROUSEL' ||
+    format === 'CAROUSEL_OUTLINE'
+  ) {
+    return 'CAROUSEL_OUTLINE';
+  }
+  if (
+    contentType === 'BLOG_POST' ||
+    contentType === 'CASE_STUDY' ||
+    format === 'BLOG' ||
+    format === 'CASE_STUDY' ||
+    format === 'ARTICLE'
+  ) {
+    return 'ARTICLE';
+  }
+  if (format === 'THREAD') {
+    return 'THREAD';
+  }
+  return 'POST';
 }
 
 export class StageRunner {
@@ -340,7 +521,14 @@ export class StageRunner {
         }
       );
 
-      const signalIds = (researchResult.evidence || []).map((e) => e.domain || 'source_evidence');
+      const evidenceItems = Array.isArray(researchResult.evidence) ? researchResult.evidence : [];
+      const signalIds = evidenceItems.map((e) => e.domain || 'source_evidence');
+      const { rawSignalIdsByUrl, persistedRawSignalIds } = await this.persistResearchEvidenceSignals(
+        cycle.id,
+        query,
+        evidenceItems,
+        researchResult.provider?.name
+      );
 
       return {
         stageType: 'RESEARCH',
@@ -348,6 +536,9 @@ export class StageRunner {
         outputReferences: {
           researchResult,
           researchSignalIds: signalIds,
+          rawSignalIdsByUrl,
+          persistedRawSignalIds,
+          primaryRawSignalId: persistedRawSignalIds[0] ?? null,
           signalCount: signalIds.length,
         },
         nextStage,
@@ -473,7 +664,14 @@ export class StageRunner {
       warnings: intelWarnings,
     });
 
-    const signalIds = (researchResult?.evidence || []).map((e) => e.domain || 'source_evidence');
+    const evidenceItems = Array.isArray(researchResult?.evidence) ? researchResult.evidence : [];
+    const signalIds = evidenceItems.map((e) => e.domain || 'source_evidence');
+    const { rawSignalIdsByUrl, persistedRawSignalIds } = await this.persistResearchEvidenceSignals(
+      cycle.id,
+      query,
+      evidenceItems,
+      researchResult?.provider?.name
+    );
 
     return {
       stageType: 'RESEARCH',
@@ -481,11 +679,206 @@ export class StageRunner {
       outputReferences: {
         researchResult,
         researchSignalIds: signalIds,
+        rawSignalIdsByUrl,
+        persistedRawSignalIds,
+        primaryRawSignalId: persistedRawSignalIds[0] ?? null,
         signalCount: signalIds.length,
         intelligence,
       },
       nextStage,
     };
+  }
+
+  private async persistResearchEvidenceSignals(
+    cycleId: string,
+    query: string,
+    evidenceItems: any[],
+    providerName?: string
+  ): Promise<{ rawSignalIdsByUrl: Record<string, string>; persistedRawSignalIds: string[] }> {
+    const rawSignalIdsByUrl: Record<string, string> = {};
+    const persistedRawSignalIds: string[] = [];
+
+    if (!this.deps.signalsRepo || typeof this.deps.signalsRepo.create !== 'function') {
+      return { rawSignalIdsByUrl, persistedRawSignalIds };
+    }
+
+    const signalsRepo = this.deps.signalsRepo;
+    for (let idx = 0; idx < evidenceItems.length; idx++) {
+      const ev = evidenceItems[idx]!;
+      const signalId = buildDeterministicRepoId(
+        'sig',
+        cycleId,
+        String(idx),
+        ev.sourceUrl || ev.domain || 'signal'
+      );
+      const capturedAtCheck = IsoDateTimeSchema.safeParse(ev.retrievedAt);
+      const rawInputCandidate = {
+        sourceType: 'SEARCH' as const,
+        ...(ev.sourceUrl ? { sourceUrl: ev.sourceUrl } : {}),
+        title: (ev.title || '').trim() || ev.domain || query,
+        content: (ev.evidenceSnippet || '').trim() || (ev.title || '').trim() || query,
+        ...(capturedAtCheck.success ? { capturedAt: capturedAtCheck.data } : {}),
+        metadata: {
+          cycleId,
+          query,
+          domain: ev.domain,
+          provider: providerName,
+          evidenceIndex: idx,
+        },
+      };
+      const parsedSignal = CreateRawSignalInputSchema.safeParse(rawInputCandidate);
+      if (!parsedSignal.success) {
+        throw new StageExecutionError(
+          `Research stage evidence at index ${idx} failed RawSignal schema validation: ${parsedSignal.error.message}`,
+          'RESEARCH',
+          false
+        );
+      }
+      const persisted = await persistIdempotentById(
+        (id) => signalsRepo.getById(id),
+        () => signalsRepo.create({ ...parsedSignal.data, id: signalId }),
+        signalId
+      );
+      persistedRawSignalIds.push(persisted.id);
+      if (ev.sourceUrl) {
+        rawSignalIdsByUrl[ev.sourceUrl] = persisted.id;
+      }
+    }
+
+    return { rawSignalIdsByUrl, persistedRawSignalIds };
+  }
+
+  private async persistTrendSignals(
+    cycleId: string,
+    stage1Output: Record<string, unknown>,
+    trends: any[]
+  ): Promise<{ trendIdMap: Record<string, string>; persistedTrendIds: string[] }> {
+    const rawSignalIdsByUrl =
+      (stage1Output.rawSignalIdsByUrl as Record<string, string> | undefined) ?? {};
+    const primaryRawSignalId =
+      (stage1Output.primaryRawSignalId as string | null | undefined) ?? null;
+    const trendIdMap: Record<string, string> = {};
+    const persistedTrendIds: string[] = [];
+
+    if (!this.deps.trendsRepo || typeof this.deps.trendsRepo.create !== 'function') {
+      return { trendIdMap, persistedTrendIds };
+    }
+
+    const trendsRepo = this.deps.trendsRepo;
+    for (let idx = 0; idx < trends.length; idx++) {
+      const trend = trends[idx]!;
+      const primaryEvidence = trend.evidence.find((e: any) => e.isPrimarySource) ?? trend.evidence[0];
+      const resolvedSignalId =
+        (primaryEvidence?.sourceUrl && rawSignalIdsByUrl[primaryEvidence.sourceUrl]) ||
+        primaryRawSignalId;
+
+      if (!resolvedSignalId) {
+        throw new StageExecutionError(
+          `Trend analysis stage cannot persist trend "${trend.title}": missing backing RawSignal foreign key.`,
+          'TREND_ANALYSIS',
+          false
+        );
+      }
+
+      const persistedTrendId = buildDeterministicRepoId('trd', cycleId, String(idx), trend.title);
+      const trendCandidate = {
+        signalId: resolvedSignalId,
+        status: 'ANALYZED' as const,
+        topic: trend.title,
+        summary: trend.summary,
+        keywords: trend.keywords.length > 0 ? trend.keywords : [trend.category],
+        score: {
+          keywordVelocity: trend.score.evidenceStrength,
+          audienceRelevance: trend.score.instaFlowRelevance,
+          freshnessDecay: trend.score.recencyScore,
+          compositeScore: trend.score.confidenceScore,
+        },
+      };
+      const parsedTrend = CreateTrendRecordInputSchema.safeParse(trendCandidate);
+      if (!parsedTrend.success) {
+        throw new StageExecutionError(
+          `Trend analysis stage output at index ${idx} failed TrendRecord schema validation: ${parsedTrend.error.message}`,
+          'TREND_ANALYSIS',
+          false
+        );
+      }
+
+      const persisted = await persistIdempotentById(
+        (id) => trendsRepo.getById(id),
+        () => trendsRepo.create({ ...parsedTrend.data, id: persistedTrendId }),
+        persistedTrendId
+      );
+      trendIdMap[trend.id] = persisted.id;
+      persistedTrendIds.push(persisted.id);
+    }
+
+    return { trendIdMap, persistedTrendIds };
+  }
+
+  private async persistOpportunityRecords(
+    cycleId: string,
+    stage2Output: Record<string, unknown>,
+    opportunities: any[]
+  ): Promise<{ persistedOpportunityIds: string[]; opportunityIdMap: Record<string, string> }> {
+    const trendIdMap =
+      (stage2Output.trendIdMap as Record<string, string> | undefined) ?? {};
+    const persistedOpportunityIds: string[] = [];
+    const opportunityIdMap: Record<string, string> = {};
+
+    if (!this.deps.opportunitiesRepo || typeof this.deps.opportunitiesRepo.create !== 'function') {
+      return { persistedOpportunityIds, opportunityIdMap };
+    }
+
+    const opportunitiesRepo = this.deps.opportunitiesRepo;
+    for (let idx = 0; idx < opportunities.length; idx++) {
+      const opp = opportunities[idx]!;
+      const mappedTrendId = trendIdMap[opp.trendId] ?? null;
+      const verifiedTrendId =
+        mappedTrendId && this.deps.trendsRepo && typeof this.deps.trendsRepo.getById === 'function'
+          ? (await this.deps.trendsRepo.getById(mappedTrendId))?.id ?? null
+          : mappedTrendId;
+      const persistedOppId = buildDeterministicRepoId(
+        'opp',
+        cycleId,
+        String(idx),
+        verifiedTrendId || opp.title
+      );
+
+      const oppCandidate = {
+        trendId: verifiedTrendId,
+        status: mapOpportunityLifecycleToDbStatus(opp.lifecycle),
+        title: opp.title,
+        angle: (opp.recommendedDirection?.contentAngle || '').trim() || opp.description,
+        targetAudience: opp.targetAudience,
+        contentPillar: mapOpportunityToDbContentPillar(opp),
+        scoring: {
+          relevance: opp.scoring.relevance,
+          instaFlowAlignment: opp.scoring.audienceFit,
+          viralityPotential: opp.scoring.urgency,
+          executionFeasibility: opp.scoring.feasibility,
+          compositeScore: opp.scoring.compositeScore,
+        },
+      };
+
+      const parsedOpp = CreateMarketingOpportunityInputSchema.safeParse(oppCandidate);
+      if (!parsedOpp.success) {
+        throw new StageExecutionError(
+          `Opportunity analysis output at index ${idx} failed MarketingOpportunity schema validation: ${parsedOpp.error.message}`,
+          'OPPORTUNITY_ANALYSIS',
+          false
+        );
+      }
+
+      const persisted = await persistIdempotentById(
+        (id) => opportunitiesRepo.getById(id),
+        () => opportunitiesRepo.create({ ...parsedOpp.data, id: persistedOppId }),
+        persistedOppId
+      );
+      opportunityIdMap[opp.id] = persisted.id;
+      persistedOpportunityIds.push(persisted.id);
+    }
+
+    return { persistedOpportunityIds, opportunityIdMap };
   }
 
   // ----------------------------------------------------
@@ -528,6 +921,11 @@ export class StageRunner {
       }
 
       const trendSignalIds = result.trends.map((t) => t.id);
+      const { trendIdMap, persistedTrendIds } = await this.persistTrendSignals(
+        cycle.id,
+        stage1.outputReferences as Record<string, unknown>,
+        result.trends
+      );
 
       return {
         stageType: 'TREND_ANALYSIS',
@@ -536,6 +934,8 @@ export class StageRunner {
           trendResult: result,
           trendSignals: result.trends,
           trendSignalIds,
+          trendIdMap,
+          persistedTrendIds,
           trendCount: trendSignalIds.length,
         },
         nextStage,
@@ -574,6 +974,11 @@ export class StageRunner {
     });
 
     const trendSignalIds = (result.trends || []).map((t) => t.id);
+    const { trendIdMap, persistedTrendIds } = await this.persistTrendSignals(
+      cycle.id,
+      stage1.outputReferences as Record<string, unknown>,
+      result.trends || []
+    );
 
     return {
       stageType: 'TREND_ANALYSIS',
@@ -582,6 +987,8 @@ export class StageRunner {
         trendResult: result,
         trendSignals: result.trends || [],
         trendSignalIds,
+        trendIdMap,
+        persistedTrendIds,
         trendCount: trendSignalIds.length,
         intelligence,
       },
@@ -635,6 +1042,11 @@ export class StageRunner {
       }
 
       const opportunityIds = oppResult.opportunities.map((o) => o.id);
+      const { persistedOpportunityIds, opportunityIdMap } = await this.persistOpportunityRecords(
+        cycle.id,
+        stage2.outputReferences as Record<string, unknown>,
+        oppResult.opportunities
+      );
 
       return {
         stageType: 'OPPORTUNITY_ANALYSIS',
@@ -642,6 +1054,8 @@ export class StageRunner {
         outputReferences: {
           opportunities: oppResult.opportunities,
           opportunityIds,
+          persistedOpportunityIds,
+          opportunityIdMap,
           activePolicyVersionId,
           opportunityCount: opportunityIds.length,
         },
@@ -681,6 +1095,11 @@ export class StageRunner {
     });
 
     const opportunityIds = (oppResult.opportunities || []).map((o) => o.id);
+    const { persistedOpportunityIds, opportunityIdMap } = await this.persistOpportunityRecords(
+      cycle.id,
+      stage2.outputReferences as Record<string, unknown>,
+      oppResult.opportunities || []
+    );
 
     return {
       stageType: 'OPPORTUNITY_ANALYSIS',
@@ -688,6 +1107,8 @@ export class StageRunner {
       outputReferences: {
         opportunities: oppResult.opportunities || [],
         opportunityIds,
+        persistedOpportunityIds,
+        opportunityIdMap,
         activePolicyVersionId,
         opportunityCount: opportunityIds.length,
         intelligence,
@@ -958,6 +1379,13 @@ export class StageRunner {
     const activeBrand = await this.resolveActiveBrandProfile(cycle, 'CONTENT_STRATEGY');
     const intelligence = stage3.outputReferences.intelligence as IntelligenceReport | undefined;
 
+    const allowedChannels =
+      cycle.scope?.channel === 'INSTAGRAM' ||
+      cycle.scope?.channel === 'LINKEDIN' ||
+      cycle.scope?.channel === 'YOUTUBE'
+        ? ([cycle.scope.channel] as const)
+        : undefined;
+
     const stratResult = brief
       ? await this.deps.contentStrategyEngine.generate({
           opportunities: Array.isArray(opportunities) ? opportunities : [],
@@ -976,6 +1404,7 @@ export class StageRunner {
           targetBrandContext: {
             brandName: activeBrand.profile.brandName,
             primaryValueProp: activeBrand.profile.primaryValueProp,
+            ...(allowedChannels ? { allowedChannels: [...allowedChannels] } : {}),
           },
           retrievedLearnings,
         });
@@ -1695,40 +2124,72 @@ export class StageRunner {
       existingRequests.find((r) => r.status === 'APPROVED' || r.status === 'PENDING') ??
       existingRequests[0];
     if (!approvalReq) {
+      const draftPlatform = mapChannelToContentPlatform(
+        generatedContent?.channel ?? cycle.scope.channel
+      );
+      const draftFormat = mapContentFormatToDraftFormat(
+        generatedContent?.format,
+        generatedContent?.contentType
+      );
       const canonicalVersion =
         typeof generatedContent?.version === 'number' &&
         Number.isInteger(generatedContent.version) &&
         generatedContent.version > 0
           ? generatedContent.version
           : 1;
+      const hashtags = Array.isArray(generatedContent?.hashtags)
+        ? generatedContent.hashtags.filter((h: unknown): h is string => typeof h === 'string')
+        : [];
+      const visualSuggestions = Array.isArray(generatedContent?.visualSuggestions)
+        ? generatedContent.visualSuggestions.filter((v: unknown): v is string => typeof v === 'string')
+        : [];
 
       const canonicalPayload = generatedContent
         ? {
             contentId: draftId,
             version: canonicalVersion,
-            title: generatedContent.title ?? '10x Your Organic Instagram Leads',
-            hookText: generatedContent.hookText ?? (generatedContent as any).primaryHook ?? 'Still manually answering every single DM?',
-            primaryBody: generatedContent.primaryBody ?? 'InstaFlow automates resources instantly.',
-            caption: generatedContent.caption ?? 'Automated leads made simple. Comment FLOW.',
-            callToActionText: generatedContent.callToActionText ?? (generatedContent as any).callToAction ?? 'Comment FLOW below to get the setup guide.',
+            channel: draftPlatform,
+            format: draftFormat,
+            title:
+              generatedContent.title ??
+              generatedContent.hookText ??
+              generatedContent.primaryHook ??
+              '10x Your Organic Instagram Leads',
+            hookText:
+              generatedContent.hookText ??
+              generatedContent.primaryHook ??
+              'Still manually answering every single DM?',
+            primaryBody:
+              generatedContent.primaryBody ?? 'InstaFlow automates resources instantly.',
+            caption:
+              generatedContent.caption ?? 'Automated leads made simple. Comment FLOW.',
+            callToActionText:
+              generatedContent.callToActionText ??
+              generatedContent.callToAction ??
+              'Comment FLOW below to get the setup guide.',
             keywordTrigger: generatedContent.keywordTrigger ?? 'FLOW',
-            structuredContent: generatedContent.structuredContent ?? { reelType: 'MOTIVATIONAL', targetDurationSec: 15 },
+            hashtags,
+            structuredContent:
+              generatedContent.structuredContent ?? { reelType: 'MOTIVATIONAL', targetDurationSec: 15 },
           }
         : {
             contentId: draftId,
             version: 1,
+            channel: draftPlatform,
+            format: draftFormat,
             title: '10x Your Organic Instagram Leads',
             hookText: 'Still manually answering every single DM?',
             primaryBody: 'InstaFlow automates resources instantly.',
             caption: 'Automated leads made simple. Comment FLOW.',
             callToActionText: 'Comment FLOW below to get the setup guide.',
             keywordTrigger: 'FLOW',
+            hashtags: [],
             structuredContent: { reelType: 'MOTIVATIONAL', targetDurationSec: 15 },
           };
 
       const canonicalHash = computeCanonicalApprovalHash({
         contentId: draftId,
-        version: canonicalVersion,
+        version: canonicalPayload.version,
         title: canonicalPayload.title,
         hookText: canonicalPayload.hookText,
         primaryBody: canonicalPayload.primaryBody,
@@ -1739,35 +2200,28 @@ export class StageRunner {
       });
 
       if (this.deps.draftsRepo) {
-        try {
-          const existingDraft = await this.deps.draftsRepo.getById(draftId);
-          if (!existingDraft) {
-            if (options?.abortSignal?.aborted) {
-              throw new CycleExecutionAbortedError('Aborted before creating content draft in HUMAN_APPROVAL');
-            }
-            await this.deps.draftsRepo.create(
+        const draftsRepo = this.deps.draftsRepo;
+        await persistIdempotentById(
+          (id) => draftsRepo.getById(id),
+          () =>
+            draftsRepo.create(
               {
                 id: draftId,
-                platform: 'INSTAGRAM',
-                format: 'POST',
+                platform: draftPlatform,
+                format: draftFormat,
                 status: 'PENDING_APPROVAL',
                 hook: { hookText: canonicalPayload.hookText || 'Hook' },
                 body: canonicalPayload.primaryBody || 'Body',
                 callToAction: canonicalPayload.callToActionText || 'CTA',
-                hashtags: generatedContent?.hashtags ?? [],
-                visualSuggestions: generatedContent?.visualSuggestions ?? [],
+                hashtags,
+                visualSuggestions,
                 payloadHash: canonicalHash,
               },
               workerFencing,
               options?.testHooks
-            );
-          }
-        } catch (err) {
-          if (err instanceof StageMutationFencedError || err instanceof CycleExecutionAbortedError) {
-            throw err;
-          }
-          // Ignore if draft already exists
-        }
+            ),
+          draftId
+        );
       }
 
       if (options?.abortSignal?.aborted) {
@@ -1840,7 +2294,7 @@ export class StageRunner {
         nextStage: 'CONTENT_GENERATION',
         cycleStateChange: 'RUNNING',
       };
-    } else {
+    } else if (approvalReq.status === 'APPROVED') {
       return {
         stageType: 'HUMAN_APPROVAL',
         status: 'COMPLETED',
@@ -1849,6 +2303,17 @@ export class StageRunner {
           approvedBy: approvalReq.approvedBy,
         },
         nextStage,
+      };
+    } else {
+      return {
+        stageType: 'HUMAN_APPROVAL',
+        status: 'CANCELLED',
+        outputReferences: {
+          approvalRequestIds: [approvalReq.id],
+          terminalApprovalStatus: approvalReq.status,
+        },
+        nextStage: null,
+        cycleStateChange: 'CANCELLED',
       };
     }
   }

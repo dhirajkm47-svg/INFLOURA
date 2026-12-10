@@ -4,7 +4,7 @@ import { createApplicationContext } from '@infloura/tools';
 import type { ApiRepositories } from '../../plugins/container.js';
 import type { IAuthenticator, IWorkspaceAuthorizationService } from '../../security/index.js';
 import { healthRoutes } from './health.js';
-import { authRoutes } from './auth.js';
+import { authRoutes, type AuthRoutesOptions } from './auth.js';
 import { trendRoutes } from './trends.js';
 import { opportunityRoutes } from './opportunities.js';
 import { contentDraftRoutes, type ContentDraftRoutesOptions } from './content-drafts.js';
@@ -28,6 +28,7 @@ export interface V1RoutesOptions {
   mediaAssets?: MediaAssetRoutesOptions | undefined;
   managedMediaDir?: string | undefined;
   socialOptions?: SocialRoutesOptions | undefined;
+  authOptions?: AuthRoutesOptions | undefined;
 }
 
 export const v1Routes = (
@@ -66,7 +67,7 @@ export const v1Routes = (
     await fastify.register(healthRoutes(context, authenticator));
 
     // 2. Authenticated Identity & Permissions Probe (Step 52)
-    await fastify.register(authRoutes(authenticator));
+    await fastify.register(authRoutes(authenticator, options?.authOptions));
 
     // 3. Trend & Opportunity Intelligence
     await fastify.register(trendRoutes(context.repositories, authenticator));

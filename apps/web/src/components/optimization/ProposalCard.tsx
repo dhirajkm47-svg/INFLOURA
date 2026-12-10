@@ -23,13 +23,13 @@ export const ProposalCard: React.FC<ProposalCardProps> = ({
   return (
     <div className="border border-slate-800 rounded-xl bg-slate-900/90 overflow-hidden shadow-md font-mono text-xs">
       {/* Header */}
-      <div className="px-5 py-4 bg-slate-950 border-b border-slate-800 flex items-center justify-between gap-3">
-        <div className="flex items-center gap-2.5">
-          <div className="p-2 rounded-lg bg-violet-950 text-violet-300 border border-violet-800">
+      <div className="px-5 py-4 bg-slate-950 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="p-2 rounded-lg bg-violet-950 text-violet-300 border border-violet-800 flex-shrink-0">
             <Sliders className="w-4 h-4" />
           </div>
-          <div>
-            <div className="flex items-center gap-2">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
               <span className="font-bold text-sm text-slate-100">
                 Policy Proposal #{proposal.id.slice(0, 12)}
               </span>
@@ -37,14 +37,14 @@ export const ProposalCard: React.FC<ProposalCardProps> = ({
                 {proposal.status}
               </Badge>
             </div>
-            <p className="text-slate-400 text-[11px] mt-0.5">
+            <p className="text-slate-400 text-[11px] mt-0.5 break-words">
               Target: <span className="text-cyan-400">{proposal.targetType}</span> | Scope:{' '}
               <span className="text-slate-300">{proposal.targetScope?.channel || 'ALL'}</span>
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Badge variant="violet" size="sm">
             Confidence: {proposal.confidence}
           </Badge>

@@ -102,7 +102,6 @@ export async function runDualOAuthCoexistenceTests(): Promise<{
         platform: 'INSTAGRAM_BUSINESS',
         accountReference: 'ig_parity_1',
         credentialId: credId,
-        expectedCredentialVersion: 1,
         tokenType: 'ACCESS_TOKEN',
         keyVersion: 1,
       }),
@@ -305,7 +304,6 @@ export async function runDualOAuthCoexistenceTests(): Promise<{
           platform: migratedJob.platform,
           accountReference: migratedJob.accountReference,
           credentialId: migratedJob.credentialId,
-          expectedCredentialVersion: migratedJob.expectedCredentialVersion,
           tokenType: migratedJob.tokenType,
           keyVersion: migratedJob.tokenKeyVersion,
         })

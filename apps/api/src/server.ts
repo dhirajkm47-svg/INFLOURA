@@ -36,6 +36,7 @@ import { errorHandler } from './plugins/error-handler.js';
 import {
   DevAuthenticator,
   ApiKeyAuthenticator,
+  DemoReadOnlyAuthenticator,
   CompositeAuthenticator,
   SqliteWorkspaceAuthorizationService,
   type IAuthenticator,
@@ -87,6 +88,7 @@ export interface ServerOptions {
   webStaticDir?: string | false | undefined;
   corsOrigins?: string[] | undefined;
   socialOptions?: SocialRoutesOptions | undefined;
+  demoReadOnlyEnabled?: boolean | undefined;
 }
 
 /**
@@ -213,14 +215,31 @@ export async function buildServer(options?: ServerOptions): Promise<FastifyInsta
       : createApplicationContext({ dbInstance }));
 
   // 5. Initialize Security / Authenticator
-  const authenticator =
-    options?.authenticator ??
-    (config.NODE_ENV === 'production'
-      ? new ApiKeyAuthenticator()
-      : new CompositeAuthenticator([
-          new ApiKeyAuthenticator(),
-          new DevAuthenticator({ nodeEnv: config.NODE_ENV }),
-        ]));
+  const demoReadOnlyEnabled = Boolean(
+    config.INFLOURA_DEMO_READONLY_ACCESS_ENABLED || options?.demoReadOnlyEnabled
+  );
+
+  let authenticator: IAuthenticator;
+  if (options?.authenticator) {
+    authenticator = demoReadOnlyEnabled
+      ? new CompositeAuthenticator([
+          options.authenticator,
+          new DemoReadOnlyAuthenticator({ enabled: true }),
+        ])
+      : options.authenticator;
+  } else {
+    const authenticators: IAuthenticator[] = [new ApiKeyAuthenticator()];
+    if (config.NODE_ENV !== 'production') {
+      authenticators.push(new DevAuthenticator({ nodeEnv: config.NODE_ENV }));
+    }
+    if (demoReadOnlyEnabled) {
+      authenticators.push(new DemoReadOnlyAuthenticator({ enabled: true }));
+    }
+    authenticator =
+      authenticators.length === 1
+        ? authenticators[0]!
+        : new CompositeAuthenticator(authenticators);
+  }
 
   const workspaceAuthService =
     options?.workspaceAuthService ??
@@ -305,6 +324,9 @@ export async function buildServer(options?: ServerOptions): Promise<FastifyInsta
   await app.register(
     v1Routes(context, authenticator, {
       workspaceAuthService,
+      authOptions: {
+        demoReadOnlyEnabled,
+      },
       contentDrafts: {
         ...options?.contentDraftOptions,
         workspaceAuthService: options?.contentDraftOptions?.workspaceAuthService ?? workspaceAuthService,

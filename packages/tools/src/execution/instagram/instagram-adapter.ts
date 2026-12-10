@@ -109,13 +109,13 @@ export class InstagramExecutionAdapter implements IInstagramExecutionAdapter {
   public async execute(context: ExecutionContext): Promise<AdapterExecutionOutput> {
     const startTime = Date.now();
 
-    // 1. Kill Switch Check
-    if (!this.config.executionEnabled && this.config.executionMode === 'LIVE') {
+    // 1. Kill Switch Check (applies to every non-MOCK execution mode, including LIVE and CONTROLLED_INTEGRATION)
+    if (!this.config.executionEnabled && this.config.executionMode !== 'MOCK') {
       return {
         success: false,
         isRetryable: false,
         errorCategory: 'POLICY_VIOLATION',
-        errorMessage: 'Instagram execution is disabled by configuration (Kill Switch is active: INSTAGRAM_EXECUTION_ENABLED=false).',
+        errorMessage: `Instagram execution is disabled by configuration (Kill Switch is active: INSTAGRAM_EXECUTION_ENABLED=false, mode=${this.config.executionMode}).`,
       };
     }
 
@@ -135,12 +135,26 @@ export class InstagramExecutionAdapter implements IInstagramExecutionAdapter {
       };
     }
 
-    // 3. Extract & Validate Media URL (SSRF Defense)
+    // 3. Extract & Validate Media URL (SSRF Defense — fail closed when missing, never substitute a default asset)
     const structuredContent = (context.content.structuredContent as Record<string, unknown>) || {};
-    const mediaUrl =
-      (structuredContent['mediaUrl'] as string) ||
-      (context.content as unknown as Record<string, unknown>)['mediaUrl'] as string ||
-      'https://assets.infloura.com/posts/default.jpg';
+    const rawMediaUrl =
+      typeof structuredContent['mediaUrl'] === 'string' && structuredContent['mediaUrl'].trim().length > 0
+        ? structuredContent['mediaUrl'].trim()
+        : typeof (context.content as unknown as Record<string, unknown>)['mediaUrl'] === 'string' &&
+            ((context.content as unknown as Record<string, unknown>)['mediaUrl'] as string).trim().length > 0
+          ? ((context.content as unknown as Record<string, unknown>)['mediaUrl'] as string).trim()
+          : '';
+
+    if (!rawMediaUrl) {
+      return {
+        success: false,
+        isRetryable: false,
+        errorCategory: 'INVALID_PAYLOAD',
+        errorMessage: 'Media URL validation failed: non-mock Instagram execution requires an explicit public mediaUrl.',
+      };
+    }
+
+    const mediaUrl = rawMediaUrl;
 
     const urlCheck = validateMediaUrl(mediaUrl, this.config.allowedMediaDomains);
     if (!urlCheck.isValid) {

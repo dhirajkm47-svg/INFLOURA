@@ -9,6 +9,17 @@ export default defineConfig({
   build: {
     outDir: 'dist/client',
     emptyOutDir: true,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          const normalized = id.replace(/\\/g, '/');
+          if (normalized.includes('/node_modules/three/')) {
+            return 'vendor-three';
+          }
+          return undefined;
+        },
+      },
+    },
   },
   plugins: [react()],
   server: {

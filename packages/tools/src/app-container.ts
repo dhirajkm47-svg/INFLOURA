@@ -130,6 +130,7 @@ export interface ApplicationContextOptions {
   brandMemoryRepo?: IBrandMemoryRepository | undefined;
   knowledgeVaultRepo?: IKnowledgeVaultRepository | undefined;
   knowledgeVaultService?: KnowledgeVaultService | undefined;
+  allowImmediateDevWindow?: boolean | undefined;
 }
 
 export interface ApplicationRepositories {
@@ -301,6 +302,13 @@ export function createApplicationContext(options?: ApplicationContextOptions): A
   const optimizationEngine = options?.optimizationEngine ?? new OptimizationEngine(policyRepo, approvalRepo);
   const policyRegistry = options?.policyRegistry ?? new PolicyRegistry(policyRepo);
 
+  const effectiveAllowImmediateDevWindow =
+    Boolean(options?.allowImmediateDevWindow) && process.env['NODE_ENV'] !== 'production';
+
+  const hasSignalPersistence = typeof (signalsRepo as IRawSignalRepository)?.create === 'function';
+  const hasTrendPersistence = typeof (trendsRepo as ITrendRepository)?.create === 'function';
+  const hasOpportunityPersistence = typeof (opportunitiesRepo as IOpportunityRepository)?.create === 'function';
+
   // 3. Resolve Marketing Orchestrator
   const orchestrator = options?.orchestrator ?? new MarketingOrchestrator(cycleRepo, {
     webResearchTool,
@@ -323,9 +331,13 @@ export function createApplicationContext(options?: ApplicationContextOptions): A
     policyRegistry,
     instaFlowClient,
     draftsRepo,
+    signalsRepo: hasSignalPersistence ? signalsRepo : undefined,
+    trendsRepo: hasTrendPersistence ? trendsRepo : undefined,
+    opportunitiesRepo: hasOpportunityPersistence ? opportunitiesRepo : undefined,
     telemetryObservationRepo: observationRepo,
     outboxRepo,
     brandMemoryRepo,
+    allowImmediateDevWindow: effectiveAllowImmediateDevWindow,
   });
 
   // 4. Resolve Scheduler & Workers

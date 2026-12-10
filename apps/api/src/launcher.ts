@@ -148,7 +148,11 @@ export async function createUnifiedLauncher(options?: UnifiedLauncherOptions): P
   initializeSchema(dbInstance);
 
   // 3. Create Shared Composition Root with SQLite Repositories & Unified Media Runtime
-  const context = createApplicationContext({ dbInstance });
+  const allowImmediateDevWindow = process.env['NODE_ENV'] !== 'production';
+  const context = createApplicationContext({
+    dbInstance,
+    allowImmediateDevWindow,
+  });
   const mediaRuntime = await createMediaRuntimeServices({
     config: apiConfig,
     dbInstance,

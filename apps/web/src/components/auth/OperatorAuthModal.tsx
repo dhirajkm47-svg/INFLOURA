@@ -6,6 +6,10 @@ import { Button } from '../common/Button.js';
 import { authApi } from '../../api/auth.js';
 import { ApiClientError } from '../../api/client.js';
 
+export function canDismissOperatorAuthModal(canDismiss: boolean, isLoading: boolean): boolean {
+  return canDismiss && !isLoading;
+}
+
 interface OperatorAuthModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -57,9 +61,11 @@ export const OperatorAuthModal: React.FC<OperatorAuthModalProps> = ({
     }
   };
 
+  const isDismissAllowed = canDismissOperatorAuthModal(canDismiss, isLoading);
+
   const handleClose = () => {
-    if (!canDismiss && !isLoading) {
-      return; // Force authentication when not dismissible
+    if (!isDismissAllowed) {
+      return; // Force authentication when not dismissible or while verification is in flight
     }
     setErrorMessage(null);
     onClose();
@@ -73,12 +79,12 @@ export const OperatorAuthModal: React.FC<OperatorAuthModalProps> = ({
       title={
         <span className="flex items-center gap-2 text-cyan-400 font-mono">
           <KeyRound className="w-5 h-5 text-cyan-400" />
-          Operator Authentication
+          INFLOURA Operator Authentication
         </span>
       }
       footer={
         <div className="flex items-center justify-between w-full">
-          <div className="text-[11px] text-slate-500 font-mono">
+          <div className="text-[11px] text-slate-300 font-mono">
             {canDismiss ? 'Optional in read-only mode' : 'Authentication required'}
           </div>
           <div className="flex items-center gap-2">
@@ -112,45 +118,50 @@ export const OperatorAuthModal: React.FC<OperatorAuthModalProps> = ({
       }
     >
       <form onSubmit={handleSubmit} className="space-y-4">
-        <p className="text-xs text-slate-400 leading-relaxed">
-          Enter an authorized <strong className="text-slate-200">Operator</strong> or{' '}
-          <strong className="text-slate-200">Admin</strong> API key to review marketing content drafts, execute approval decisions, and launch marketing cycles.
+        <p className="text-xs text-slate-300 leading-relaxed">
+          Enter an authorized <strong className="text-slate-100">Operator</strong> or{' '}
+          <strong className="text-slate-100">Admin</strong> API key to access the{' '}
+          <span className="text-cyan-300 font-mono">INFLOURA COMMAND CENTER</span>, review marketing content drafts, execute approval decisions, and launch marketing cycles.
         </p>
 
         {errorMessage && (
-          <div className="p-3 bg-rose-950/60 border border-rose-800/80 rounded-lg flex items-start gap-2.5 text-xs text-rose-300 animate-in fade-in duration-200">
+          <div
+            role="alert"
+            className="p-3 bg-rose-950/60 border border-rose-800/80 rounded-lg flex items-start gap-2.5 text-xs text-rose-200 hud-fade-in"
+          >
             <ShieldAlert className="w-4 h-4 text-rose-400 mt-0.5 shrink-0" />
             <div className="flex-1 font-medium leading-relaxed">{errorMessage}</div>
           </div>
         )}
 
         <div className="space-y-1.5">
-          <label className="block text-xs font-medium text-slate-300 font-mono">
+          <label htmlFor="infloura-operator-api-key" className="block text-xs font-medium text-slate-300 font-mono">
             API Secret Key
           </label>
           <div className="relative">
             <input
+              id="infloura-operator-api-key"
               type={showKey ? 'text' : 'password'}
               value={apiKey}
               onChange={(e) => setApiKey(e.target.value)}
               placeholder="e.g. op_live_..."
               autoFocus
               disabled={isLoading}
-              className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3.5 py-2.5 pr-10 text-sm font-mono text-slate-100 placeholder-slate-600 focus:outline-none focus:border-cyan-500 focus:ring-1 focus:ring-cyan-500 transition-colors"
+              className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3.5 py-2.5 pr-10 text-sm font-mono text-slate-100 placeholder-slate-500 focus:outline-none focus:border-cyan-500 focus:ring-1 focus:ring-cyan-500 transition-colors"
             />
             <button
               type="button"
               onClick={() => setShowKey(!showKey)}
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-300 p-1 focus:outline-none"
-              tabIndex={-1}
+              aria-label={showKey ? 'Hide API secret key' : 'Show API secret key'}
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-200 p-1 rounded"
             >
               {showKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
             </button>
           </div>
         </div>
 
-        <div className="p-3 bg-slate-950/70 border border-slate-800/90 rounded-lg text-[11px] text-slate-500 space-y-1 font-mono">
-          <div className="text-slate-400 font-medium">Session Storage Notice:</div>
+        <div className="p-3 bg-slate-950/70 border border-slate-800/90 rounded-lg text-[11px] text-slate-300 space-y-1 font-mono">
+          <div className="text-slate-200 font-medium">Session Storage Notice:</div>
           <div>
             Credentials are kept only in the active browser tab session (`sessionStorage`) and are never written to permanent localStorage or exposed externally.
           </div>

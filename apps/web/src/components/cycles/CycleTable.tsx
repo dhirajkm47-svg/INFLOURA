@@ -35,12 +35,12 @@ export const CycleTable: React.FC<CycleTableProps> = ({
       <table className="w-full text-left text-xs font-mono">
         <thead className="bg-slate-950 border-b border-slate-800 text-slate-400 font-semibold uppercase tracking-wider text-[10px]">
           <tr>
-            <th className="px-4 py-3">Cycle ID</th>
-            <th className="px-4 py-3">Status</th>
-            <th className="px-4 py-3">Active Stage</th>
-            <th className="px-4 py-3">Channel / Audience</th>
-            <th className="px-4 py-3">Started</th>
-            <th className="px-4 py-3 text-right">Actions</th>
+            <th className="px-3 py-2.5 2xl:px-4 2xl:py-3">Cycle ID</th>
+            <th className="px-3 py-2.5 2xl:px-4 2xl:py-3">Status</th>
+            <th className="px-3 py-2.5 hidden 2xl:table-cell 2xl:px-4 2xl:py-3">Active Stage</th>
+            <th className="px-3 py-2.5 hidden 2xl:table-cell 2xl:px-4 2xl:py-3">Channel / Audience</th>
+            <th className="px-3 py-2.5 hidden 2xl:table-cell 2xl:px-4 2xl:py-3">Started</th>
+            <th className="px-3 py-2.5 2xl:px-4 2xl:py-3 text-right">Actions</th>
           </tr>
         </thead>
         <tbody className="divide-y divide-slate-800/60 text-slate-300">
@@ -60,33 +60,42 @@ export const CycleTable: React.FC<CycleTableProps> = ({
                     : 'hover:bg-slate-800/50'
                 }`}
               >
-                <td className="px-4 py-3.5 font-bold text-slate-100 flex items-center gap-2">
-                  <span className="text-cyan-400">#</span>
-                  <span>{cycle.id.slice(0, 16)}</span>
+                <td className="px-3 py-3 2xl:px-4 2xl:py-3.5 align-top">
+                  <div className="font-bold text-slate-100 flex items-center gap-1.5" title={cycle.id}>
+                    <span className="text-cyan-400">#</span>
+                    <span>{cycle.id.slice(0, 14)}</span>
+                  </div>
+                  <div className="2xl:hidden text-[10px] text-slate-400 mt-0.5 truncate max-w-[140px]">
+                    {cycle.scope?.channel || 'ALL'}
+                    {cycle.createdAt ? ` · ${new Date(cycle.createdAt).toLocaleTimeString()}` : ''}
+                  </div>
                 </td>
-                <td className="px-4 py-3.5">
+                <td className="px-3 py-3 2xl:px-4 2xl:py-3.5 align-top">
                   <Badge variant={getStatusBadgeVariant(cycle.state)} size="sm" pulse={isRunning}>
                     {cycle.state}
                   </Badge>
+                  <div className="2xl:hidden text-[10px] text-slate-400 mt-1 truncate max-w-[145px]">
+                    {cycle.currentStage}
+                  </div>
                 </td>
-                <td className="px-4 py-3.5 font-medium text-slate-200">
+                <td className="px-3 py-3 hidden 2xl:table-cell 2xl:px-4 2xl:py-3.5 font-medium text-slate-200 align-top">
                   {cycle.currentStage}
                 </td>
-                <td className="px-4 py-3.5 text-slate-400">
+                <td className="px-3 py-3 hidden 2xl:table-cell 2xl:px-4 2xl:py-3.5 text-slate-400 align-top">
                   <span className="text-slate-200 font-semibold">{cycle.scope?.channel || 'ALL'}</span>
                   {cycle.scope?.targetAudience && (
                     <span className="text-slate-500"> / {cycle.scope.targetAudience}</span>
                   )}
                 </td>
-                <td className="px-4 py-3.5 text-slate-400">
+                <td className="px-3 py-3 hidden 2xl:table-cell 2xl:px-4 2xl:py-3.5 text-slate-400 align-top">
                   {cycle.createdAt ? new Date(cycle.createdAt).toLocaleTimeString() : '—'}
                 </td>
-                <td className="px-4 py-3.5 text-right" onClick={(e) => e.stopPropagation()}>
+                <td className="px-2.5 py-3 2xl:px-4 2xl:py-3.5 text-right align-top" onClick={(e) => e.stopPropagation()}>
                   <div className="flex items-center justify-end gap-1.5">
                     {isRunning && onPauseCycle && (
                       <button
                         onClick={() => onPauseCycle(cycle.id)}
-                        className="p-1.5 hover:bg-slate-800 text-amber-400 rounded transition-colors"
+                        className="hidden 2xl:inline-flex p-1.5 hover:bg-slate-800 text-amber-400 rounded transition-colors"
                         title="Pause Cycle"
                       >
                         <Pause className="w-3.5 h-3.5" />
@@ -95,7 +104,7 @@ export const CycleTable: React.FC<CycleTableProps> = ({
                     {(isPaused || isWaiting) && onResumeCycle && (
                       <button
                         onClick={() => onResumeCycle(cycle.id)}
-                        className="p-1.5 hover:bg-slate-800 text-cyan-400 rounded transition-colors"
+                        className="hidden 2xl:inline-flex p-1.5 hover:bg-slate-800 text-cyan-400 rounded transition-colors"
                         title="Resume Cycle"
                       >
                         <Play className="w-3.5 h-3.5" />
@@ -104,7 +113,7 @@ export const CycleTable: React.FC<CycleTableProps> = ({
                     {(isRunning || isPaused || isWaiting) && onCancelCycle && (
                       <button
                         onClick={() => onCancelCycle(cycle.id)}
-                        className="p-1.5 hover:bg-slate-800 text-rose-400 rounded transition-colors"
+                        className="hidden 2xl:inline-flex p-1.5 hover:bg-slate-800 text-rose-400 rounded transition-colors"
                         title="Cancel Cycle"
                       >
                         <XCircle className="w-3.5 h-3.5" />

@@ -19,7 +19,7 @@ import type {
   NormalizedExecutionResult,
   WorkerDrainResult,
 } from './types.js';
-import { LeaseExpiredError } from './errors.js';
+import { AdapterNotFoundError, LeaseExpiredError } from './errors.js';
 import { DatabaseProcessLeaseManager } from './process-lease.js';
 
 export interface ExecutionWorkerOptions {
@@ -308,8 +308,24 @@ export class ExecutionWorker {
       );
     }
 
-    // 2. Resolve adapter
-    const adapter = this.adapterRegistry.resolve(channel);
+    // 2. Resolve adapter (fail cleanly to DEAD_LETTER on unsupported channels without retrying)
+    let adapter;
+    try {
+      adapter = this.adapterRegistry.resolve(channel);
+    } catch (err: unknown) {
+      if (err instanceof AdapterNotFoundError) {
+        return await this.failJobPermanently(
+          job,
+          payload,
+          'UNSUPPORTED_CHANNEL',
+          `UNSUPPORTED_CHANNEL: ${err.message}`,
+          attemptNumber,
+          correlationId,
+          startTime
+        );
+      }
+      throw err;
+    }
 
     // 3. Pre-Flight Human Approval Verification Gate (Step 57.10)
     // Fail closed: execution must NEVER proceed if the approval repository is not configured.

@@ -57,6 +57,17 @@ function buildOrchestratorHarness(testDbPath: string) {
   const dbInstance = createDatabaseClient({ dbPath: testDbPath, wal: true });
   initializeSchema(dbInstance);
 
+  const nowIso = new Date().toISOString();
+  const expiresIso = new Date(Date.now() + 300_000).toISOString();
+  dbInstance.sqlite
+    .prepare(
+      `INSERT INTO worker_process_leases (
+        role, owner_instance_id, process_id, hostname,
+        lease_epoch, lease_expires_at, created_at, updated_at
+      ) VALUES ('EXECUTION_WORKER', 'inst_orchestrator', 1, 'localhost', 1, ?, ?, ?)`
+    )
+    .run(expiresIso, nowIso, nowIso);
+
   const cycleRepo = new SqliteCycleRepository(dbInstance.db);
   const draftsRepo = new SqliteContentDraftRepository(dbInstance.db);
   const approvalRepo = new SqliteApprovalRepository(dbInstance.db);

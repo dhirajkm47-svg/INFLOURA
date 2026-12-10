@@ -24,6 +24,16 @@ export default {
           rose: '#f43f5e',
           violet: '#8b5cf6',
         },
+        hud: {
+          abyss: '#050912',
+          bg: '#090d16',
+          surface: '#0b1322',
+          cyan: '#06b6d4',
+          'cyan-bright': '#22d3ee',
+          emerald: '#10b981',
+          amber: '#f59e0b',
+          rose: '#f43f5e',
+        },
       },
       fontFamily: {
         sans: ['Inter', 'system-ui', '-apple-system', 'sans-serif'],

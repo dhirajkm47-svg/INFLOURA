@@ -32,7 +32,10 @@ export async function runApiStep23Tests(): Promise<{
     ) VALUES ('EXECUTION_WORKER', 'inst_orchestrator', 1, 'localhost', 1, ?, ?, ?)
   `).run(expiresIso, nowIso, nowIso);
 
-  const context = createApplicationContext({ dbInstance });
+  const context = createApplicationContext({
+    dbInstance,
+    allowImmediateDevWindow: process.env['NODE_ENV'] !== 'production',
+  });
 
   const config = loadConfig({
     INFLOURA_DB_PATH: testDbPath,
@@ -49,7 +52,7 @@ export async function runApiStep23Tests(): Promise<{
   });
 
   let testsPassed = 0;
-  const totalTests = 24;
+  const totalTests = 28;
 
   const adminHeaders = { 'x-dev-subject': 'operator_alice', 'x-dev-scopes': '*' };
   const readOnlyHeaders = { 'x-dev-subject': 'analyst_bob', 'x-dev-scopes': 'cycles:read,analytics:read,optimization:read,instaflow:read,health:read' };
@@ -524,6 +527,238 @@ export async function runApiStep23Tests(): Promise<{
     assert.equal(json.checks.database.status, 'OK');
     assert.equal(json.checks.orchestrator.status, 'OK');
     testsPassed++;
+  }
+
+  // =========================================================================
+  // 7. DEMO UNBLOCKER CONTRACT INVARIANTS (PERSISTENCE, REEL CONTINUITY, HASH INTEGRITY)
+  // =========================================================================
+
+  // Test 25: INSTAGRAM CREATORS cycle persists signals/trends/opportunities idempotently and creates SHORT_VIDEO_SCRIPT Reel draft
+  let reelCycleId = '';
+  let reelDraftId = '';
+  let reelApprovalId = '';
+  {
+    const prevNodeEnv = process.env['NODE_ENV'];
+    try {
+      process.env['NODE_ENV'] = 'development';
+      const postRes = await app.inject({
+        method: 'POST',
+        url: '/v1/cycles',
+        headers: adminHeaders,
+        payload: {
+          triggerType: 'MANUAL_OPERATOR',
+          scope: {
+            channel: 'INSTAGRAM',
+            targetAudience: 'CREATORS',
+            funnelStage: 'MOFU_CONSIDERATION',
+          },
+        },
+      });
+      assert.equal(postRes.statusCode, 201);
+      const cycleJson = postRes.json().data;
+      assert.equal(cycleJson.state, 'WAITING_FOR_APPROVAL');
+      reelCycleId = cycleJson.id;
+      reelDraftId = cycleJson.generatedContentDraftIds[0];
+      reelApprovalId = cycleJson.approvalRequestIds[0];
+      assert.ok(reelDraftId && reelApprovalId);
+
+      // Verify trends & opportunities populated via API from repositories
+      const trendsRes = await app.inject({ method: 'GET', url: '/v1/trends', headers: adminHeaders });
+      const oppsRes = await app.inject({ method: 'GET', url: '/v1/opportunities', headers: adminHeaders });
+      assert.equal(trendsRes.statusCode, 200);
+      assert.equal(oppsRes.statusCode, 200);
+      assert.ok(trendsRes.json().data.length >= 1, 'Stage 2 should persist TrendRecord rows');
+      assert.ok(oppsRes.json().data.length >= 1, 'Stage 3 should persist MarketingOpportunity rows');
+
+      const rawSignalsCount = await context.repositories.signals.count();
+      assert.ok(rawSignalsCount >= 2, 'Stage 1 should preserve independent raw signal evidence rows');
+
+      // Verify Reel draft format and approval payload.format
+      const draftRow = await context.repositories.drafts.getById(reelDraftId);
+      const approvalRow = await context.repositories.approvals.getById(reelApprovalId);
+      assert.equal(draftRow?.platform, 'INSTAGRAM');
+      assert.equal(draftRow?.format, 'SHORT_VIDEO_SCRIPT');
+      assert.equal((approvalRow?.payload as any)?.format, 'SHORT_VIDEO_SCRIPT');
+
+      // Retrying TREND_ANALYSIS and OPPORTUNITY_ANALYSIS must not create duplicate rows
+      const trendCountBefore = trendsRes.json().data.length;
+      const oppCountBefore = oppsRes.json().data.length;
+      const stage2 = await context.repositories.cycles.getStageByType(reelCycleId, 'TREND_ANALYSIS');
+      assert.ok(stage2);
+      await context.repositories.cycles.maintenanceUpdateStageUnfenced!(stage2.id, { status: 'FAILED', isRetryable: true });
+      await context.repositories.cycles.maintenanceUpdateCycleStateUnfenced!(reelCycleId, 'RUNNING', {
+        currentStage: 'TREND_ANALYSIS',
+      });
+      await context.orchestrator.resumeCycle({ cycleId: reelCycleId, executionMode: 'STEP_BY_STEP' });
+      const trendsAfterRetry = await context.repositories.trends.list();
+      assert.equal(trendsAfterRetry.length, trendCountBefore, 'Stage 2 retry must not duplicate TrendRecord rows');
+
+      const stage3 = await context.repositories.cycles.getStageByType(reelCycleId, 'OPPORTUNITY_ANALYSIS');
+      assert.ok(stage3);
+      await context.repositories.cycles.maintenanceUpdateStageUnfenced!(stage3.id, { status: 'FAILED', isRetryable: true });
+      await context.orchestrator.resumeCycle({ cycleId: reelCycleId, executionMode: 'STEP_BY_STEP' });
+      const oppsAfterRetry = await context.repositories.opportunities.list();
+      assert.equal(oppsAfterRetry.length, oppCountBefore, 'Stage 3 retry must not duplicate MarketingOpportunity rows');
+
+      // Return cycle cleanly back to WAITING_FOR_APPROVAL on HUMAN_APPROVAL for Test 26
+      await context.repositories.cycles.maintenanceUpdateCycleStateUnfenced!(reelCycleId, 'WAITING_FOR_APPROVAL', {
+        currentStage: 'HUMAN_APPROVAL',
+      });
+      testsPassed++;
+    } finally {
+      if (prevNodeEnv === undefined) delete process.env['NODE_ENV'];
+      else process.env['NODE_ENV'] = prevNodeEnv;
+    }
+  }
+
+  // Test 26: Rendering a cycle Reel issues successor PENDING approval with mediaAsset & relinks cycle, then approval succeeds
+  {
+    const prevMockMedia = process.env['INFLOURA_MOCK_MEDIA'];
+    process.env['INFLOURA_MOCK_MEDIA'] = 'true';
+    try {
+      const renderRes = await app.inject({
+        method: 'POST',
+        url: `/v1/content-drafts/${reelDraftId}/render-reel`,
+        headers: adminHeaders,
+      });
+      assert.equal(renderRes.statusCode, 200, `Render reel failed: ${renderRes.body}`);
+      const renderedDraft = renderRes.json().data;
+      assert.ok(renderedDraft.mediaAsset?.assetId);
+
+      const oldApproval = await context.repositories.approvals.getById(reelApprovalId);
+      assert.equal(oldApproval?.status, 'EXPIRED');
+
+      const pendingApprovals = await context.repositories.approvals.list({ draftId: reelDraftId, status: 'PENDING' });
+      assert.equal(pendingApprovals.length, 1, 'Expected one successor PENDING approval after Reel render');
+      const successor = pendingApprovals[0]!;
+      assert.notEqual(successor.id, reelApprovalId);
+      assert.ok((successor.payload as any)?.mediaAsset?.assetId);
+      assert.equal((successor.payload as any)?.structuredContent?.mediaAsset?.assetId, renderedDraft.mediaAsset.assetId);
+
+      const relinkedCycle = await context.repositories.cycles.getCycleById(reelCycleId);
+      assert.ok(relinkedCycle?.approvalRequestIds.includes(successor.id));
+
+      // Approve successor and verify draft status + cycle resume
+      const approveRes = await app.inject({
+        method: 'POST',
+        url: `/v1/approvals/${successor.id}/approve`,
+        headers: adminHeaders,
+        payload: { expectedPayloadHash: successor.payloadHash, feedback: 'Reel looks crisp' },
+      });
+      assert.equal(approveRes.statusCode, 200);
+      const updatedDraftAfterApprove = await context.repositories.drafts.getById(reelDraftId);
+      assert.equal(updatedDraftAfterApprove?.status, 'APPROVED');
+      const resumedCycle = await context.repositories.cycles.getCycleById(reelCycleId);
+      assert.equal(resumedCycle?.state, 'RUNNING');
+      assert.equal(resumedCycle?.currentStage, 'EXECUTION');
+      testsPassed++;
+    } finally {
+      if (prevMockMedia === undefined) delete process.env['INFLOURA_MOCK_MEDIA'];
+      else process.env['INFLOURA_MOCK_MEDIA'] = prevMockMedia;
+    }
+  }
+
+  // Test 27: Decision-time payload tamper check rejects modified payload with HTTP 400 HASH_MISMATCH
+  {
+    const tamperedDraft = await context.repositories.drafts.create({
+      platform: 'INSTAGRAM',
+      format: 'POST',
+      status: 'PENDING_APPROVAL',
+      hook: { hookText: 'Original hook' },
+      body: 'Original body',
+      hashtags: [],
+      visualSuggestions: [],
+      payloadHash: '0'.repeat(64),
+    });
+    const approval = await context.repositories.approvals.create({
+      draftId: tamperedDraft.id,
+      actionType: 'PUBLISH_SOCIAL_POST',
+      payload: {
+        contentId: tamperedDraft.id,
+        version: 1,
+        title: 'Title',
+        hookText: 'Original hook',
+        primaryBody: 'Original body',
+        caption: 'Caption',
+        callToActionText: 'Comment FLOW',
+        keywordTrigger: 'FLOW',
+        structuredContent: {},
+      },
+      payloadHash: '0'.repeat(64),
+      status: 'PENDING',
+    });
+
+    const tamperRes = await app.inject({
+      method: 'POST',
+      url: `/v1/approvals/${approval.id}/approve`,
+      headers: adminHeaders,
+      payload: { expectedPayloadHash: approval.payloadHash },
+    });
+    assert.equal(tamperRes.statusCode, 400);
+    assert.equal(tamperRes.json().error.code, 'HASH_MISMATCH');
+    testsPassed++;
+  }
+
+  // Test 28: Production context blocks immediate dev window, and EXPIRED approvals cancel cycle instead of advancing
+  {
+    const prevNodeEnv = process.env['NODE_ENV'];
+    const prevAllowMock = process.env['INFLOURA_ALLOW_MOCK_RESEARCH'];
+    try {
+      process.env['NODE_ENV'] = 'production';
+      process.env['INFLOURA_ALLOW_MOCK_RESEARCH'] = 'true';
+      const prodCtx = createApplicationContext({
+        dbInstance,
+        allowImmediateDevWindow: true,
+        webResearchProvider: context.webResearchTool.getProvider(),
+      });
+      // Inject an expired approval onto a cycle in WAITING_FOR_APPROVAL and resume
+      const expiredDraft = await prodCtx.repositories.drafts.create({
+        platform: 'INSTAGRAM',
+        format: 'POST',
+        status: 'PENDING_APPROVAL',
+        hook: { hookText: 'Expired Hook' },
+        body: 'Expired Body',
+        hashtags: [],
+        visualSuggestions: [],
+        payloadHash: 'a'.repeat(64),
+      });
+      await prodCtx.repositories.approvals.create({
+        draftId: expiredDraft.id,
+        actionType: 'PUBLISH_SOCIAL_POST',
+        payload: { contentId: expiredDraft.id },
+        payloadHash: 'a'.repeat(64),
+        status: 'EXPIRED',
+      });
+      const expCycle = await prodCtx.repositories.cycles.createCycle({
+        id: `cyc_exp_check_${Date.now()}`,
+        triggerType: 'MANUAL_OPERATOR',
+        correlationId: `corr_exp_${Date.now()}`,
+        scope: { channel: 'INSTAGRAM', targetAudience: 'CREATORS' },
+        state: 'WAITING_FOR_APPROVAL',
+        currentStage: 'HUMAN_APPROVAL',
+        idempotencyKey: `idem_exp_${Date.now()}`,
+      });
+      await prodCtx.repositories.cycles.maintenanceUpdateCycleStateUnfenced!(
+        expCycle.id,
+        'WAITING_FOR_APPROVAL',
+        { generatedContentDraftIds: [expiredDraft.id] }
+      );
+      await prodCtx.repositories.cycles.createStage({
+        cycleId: expCycle.id,
+        stageType: 'HUMAN_APPROVAL',
+        sequenceOrder: 6,
+        status: 'WAITING',
+        idempotencyKey: `stg_exp_${Date.now()}`,
+      });
+      const cancelledCycle = await prodCtx.orchestrator.resumeCycle({ cycleId: expCycle.id });
+      assert.equal(cancelledCycle.state, 'CANCELLED', 'EXPIRED approval must never advance cycle to EXECUTION');
+      testsPassed++;
+    } finally {
+      if (prevNodeEnv === undefined) delete process.env['NODE_ENV'];
+      else process.env['NODE_ENV'] = prevNodeEnv;
+      if (prevAllowMock === undefined) delete process.env['INFLOURA_ALLOW_MOCK_RESEARCH'];
+      else process.env['INFLOURA_ALLOW_MOCK_RESEARCH'] = prevAllowMock;
+    }
   }
 
   return {
