@@ -6,8 +6,8 @@ export interface AtmosphereShaderUniformValues {
 
 export const DEFAULT_ATMOSPHERE_SHADER_CONFIG: AtmosphereShaderUniformValues = {
   uGlowColorHex: '#22d3ee',
-  uIntensity: 0.72,
-  uPower: 2.2,
+  uIntensity: 1.05,
+  uPower: 2.0,
 };
 
 /**

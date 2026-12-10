@@ -22,13 +22,41 @@ export interface EarthTexturePalette {
 }
 
 export const DEFAULT_EARTH_TEXTURE_PALETTE: EarthTexturePalette = {
-  oceanTop: '#030914',
-  oceanEquator: '#0c2d52',
-  oceanBottom: '#030914',
-  graticuleStroke: 'rgba(34, 211, 238, 0.09)',
-  landFill: '#114252',
-  coastlineStroke: 'rgba(34, 211, 238, 0.78)',
+  oceanTop: '#030c1f',
+  oceanEquator: '#0d3f75',
+  oceanBottom: '#030c1f',
+  graticuleStroke: 'rgba(56, 189, 248, 0.14)',
+  landFill: '#15586e',
+  coastlineStroke: 'rgba(103, 232, 249, 0.92)',
 };
+
+const CITY_LIGHT_HUBS: readonly (readonly [lon: number, lat: number, strength: number])[] = [
+  [-74.0, 40.7, 1.0],   // New York
+  [-87.6, 41.8, 0.85],  // Chicago
+  [-118.2, 34.0, 0.9],  // Los Angeles
+  [-122.4, 37.7, 0.8],  // San Francisco
+  [-99.1, 19.4, 0.85],  // Mexico City
+  [-46.6, -23.5, 0.9],  // Sao Paulo
+  [-58.4, -34.6, 0.75], // Buenos Aires
+  [-0.1, 51.5, 1.0],    // London
+  [2.3, 48.8, 0.95],    // Paris
+  [13.4, 52.5, 0.85],   // Berlin
+  [12.5, 41.9, 0.8],    // Rome
+  [37.6, 55.7, 0.85],   // Moscow
+  [31.2, 30.0, 0.9],    // Cairo
+  [55.3, 25.2, 0.95],   // Dubai
+  [72.8, 19.0, 1.0],    // Mumbai
+  [77.2, 28.6, 1.0],    // Delhi
+  [77.6, 12.9, 0.9],    // Bengaluru
+  [103.8, 1.3, 0.95],   // Singapore
+  [114.1, 22.3, 0.95],  // Hong Kong
+  [121.4, 31.2, 1.0],   // Shanghai
+  [116.4, 39.9, 0.95],  // Beijing
+  [139.7, 35.6, 1.0],   // Tokyo
+  [126.9, 37.5, 0.9],   // Seoul
+  [151.2, -33.8, 0.85], // Sydney
+  [28.0, -26.2, 0.8],   // Johannesburg
+];
 
 /**
  * Initial SphereGeometry Y rotation (radians) so u = 0.5 (Prime Meridian, lon = 0 deg)
@@ -180,9 +208,23 @@ export function renderEarthTextureCanvas(
   ctx.fill('evenodd');
 
   ctx.strokeStyle = palette.coastlineStroke;
-  ctx.lineWidth = Math.max(1.0, safeW / 900);
+  ctx.lineWidth = Math.max(1.15, safeW / 800);
   ctx.lineJoin = 'round';
   ctx.stroke();
+
+  // Warm gold & cyan illuminated orbital hubs across major continents (pure Canvas2D)
+  for (const [lon, lat, strength] of CITY_LIGHT_HUBS) {
+    const [cx, cy] = mapGeoPointToCanvasPixel([lon, lat], safeW, safeH, true);
+    const radius = Math.max(2.2, (safeW / 320) * strength);
+    const glow = ctx.createRadialGradient(cx, cy, 0, cx, cy, radius * 2.4);
+    glow.addColorStop(0, 'rgba(254, 240, 138, 0.96)');
+    glow.addColorStop(0.42, 'rgba(251, 191, 36, 0.55)');
+    glow.addColorStop(1, 'rgba(34, 211, 238, 0)');
+    ctx.fillStyle = glow;
+    ctx.beginPath();
+    ctx.arc(cx, cy, radius * 2.4, 0, Math.PI * 2);
+    ctx.fill();
+  }
 
   return canvas;
 }

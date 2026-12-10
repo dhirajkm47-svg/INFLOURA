@@ -144,16 +144,16 @@ export const AiBrainVisualizer: React.FC<AiBrainVisualizerProps> = ({
     });
   }, [derived.stageIndex, derived.totalStages, derived.visualState]);
 
-  const svgSize = compact ? 116 : 164;
+  const svgSize = compact ? 132 : 172;
 
   return (
     <div
       ref={hostRef}
       role="region"
       aria-label={`INFLOURA AI Intelligence Core — ${derived.badgeLabel}`}
-      className={`rounded-xl border border-cyan-500/25 bg-gradient-to-br from-slate-950/90 via-hud-abyss/90 to-indigo-950/35 ${
-        compact ? 'p-3.5 gap-3' : 'p-4 gap-4'
-      } flex flex-col sm:flex-row items-center shadow-inner shadow-cyan-950/30 ${className}`}
+      className={`rounded-xl border border-cyan-400/35 bg-gradient-to-br from-[#07152c]/95 via-hud-abyss/90 to-[#181036]/60 ${
+        compact ? 'p-3 gap-2.5' : 'p-4 gap-4'
+      } flex flex-col sm:flex-row items-center shadow-[inset_0_0_24px_rgba(34,211,238,0.1)] ${className}`}
     >
       <div className="flex-shrink-0 relative flex items-center justify-center">
         <svg
@@ -163,14 +163,29 @@ export const AiBrainVisualizer: React.FC<AiBrainVisualizerProps> = ({
           aria-hidden="true"
           focusable="false"
         >
+          <defs>
+            <linearGradient id="neuralLobeGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+              <stop offset="0%" stopColor="#22d3ee" stopOpacity="0.95" />
+              <stop offset="55%" stopColor="#3b82f6" stopOpacity="0.82" />
+              <stop offset="100%" stopColor="#a855f7" stopOpacity="0.9" />
+            </linearGradient>
+            <radialGradient id="neuralCoreAura" cx="50%" cy="48%" r="48%">
+              <stop offset="0%" stopColor={palette.stroke} stopOpacity="0.45" />
+              <stop offset="55%" stopColor="#6366f1" stopOpacity="0.16" />
+              <stop offset="100%" stopColor="#050912" stopOpacity="0" />
+            </radialGradient>
+          </defs>
+
+          <circle cx="110" cy="110" r="96" fill="url(#neuralCoreAura)" />
+
           {/* Subtle violet perimeter telemetry guide ring */}
           <circle
             cx="110"
             cy="110"
             r="102"
             fill="none"
-            stroke="rgba(139, 92, 246, 0.25)"
-            strokeWidth="1"
+            stroke="rgba(168, 85, 247, 0.35)"
+            strokeWidth="1.2"
             strokeDasharray="3 5"
           />
 
@@ -180,15 +195,15 @@ export const AiBrainVisualizer: React.FC<AiBrainVisualizerProps> = ({
               key={seg.idx}
               d={seg.d}
               fill="none"
-              stroke={seg.active ? palette.stroke : 'rgba(51, 65, 85, 0.55)'}
+              stroke={seg.active ? palette.stroke : 'rgba(56, 189, 248, 0.22)'}
               strokeWidth={seg.isCurrent ? '4.5' : '2.8'}
               strokeLinecap="round"
-              strokeOpacity={seg.active ? (seg.isCurrent ? 1 : 0.72) : 0.65}
+              strokeOpacity={seg.active ? (seg.isCurrent ? 1 : 0.78) : 0.65}
             />
           ))}
 
-          {/* Synapse chords & perimeter frame */}
-          <g stroke={palette.stroke} strokeOpacity="0.34" strokeWidth="1.2">
+          {/* Synapse chords & cortical frame */}
+          <g stroke="url(#neuralLobeGrad)" strokeOpacity="0.45" strokeWidth="1.25">
             {NODE_POSITIONS.map(([x, y], i) => {
               const next = NODE_POSITIONS[(i + 1) % NODE_POSITIONS.length]!;
               return (
@@ -200,20 +215,7 @@ export const AiBrainVisualizer: React.FC<AiBrainVisualizerProps> = ({
             })}
           </g>
 
-          {/* Neural nodes */}
-          {NODE_POSITIONS.map(([x, y], i) => (
-            <circle
-              key={i}
-              cx={x}
-              cy={y}
-              r="5.5"
-              fill="#090d16"
-              stroke={palette.stroke}
-              strokeWidth="1.8"
-            />
-          ))}
-
-          {/* Central neural nucleus */}
+          {/* Neural lobes silhouette & brain stem */}
           <g
             className={pulse.animateClass}
             style={
@@ -222,22 +224,56 @@ export const AiBrainVisualizer: React.FC<AiBrainVisualizerProps> = ({
                 : undefined
             }
           >
-            <circle
-              cx="110"
-              cy="110"
-              r="34"
+            {/* Left & Right Cortical Hemispheres */}
+            <path
+              d="M107 60 C90 54, 68 62, 62 80 C53 84, 49 98, 55 110 C50 124, 58 138, 72 140 C78 152, 95 154, 107 146 Z"
               fill={palette.fill}
-              stroke={palette.stroke}
-              strokeWidth="2"
+              stroke="url(#neuralLobeGrad)"
+              strokeWidth="2.1"
             />
-            <polygon
-              points="110,86 131,98 131,122 110,134 89,122 89,98"
-              fill="rgba(5, 9, 18, 0.85)"
-              stroke={palette.stroke}
-              strokeWidth="1.6"
+            <path
+              d="M113 60 C130 54, 152 62, 158 80 C167 84, 171 98, 165 110 C170 124, 162 138, 148 140 C142 152, 125 154, 113 146 Z"
+              fill="rgba(139, 92, 246, 0.2)"
+              stroke="url(#neuralLobeGrad)"
+              strokeWidth="2.1"
             />
-            <circle cx="110" cy="110" r="8" fill={palette.stroke} />
+            {/* Brain Stem */}
+            <path
+              d="M104 146 L104 166 C104 170, 116 170, 116 166 L116 146"
+              fill="rgba(6, 182, 212, 0.18)"
+              stroke={palette.stroke}
+              strokeWidth="1.8"
+            />
+            {/* Cortical Synaptic Gyri Lines */}
+            <path
+              d="M72 86 Q86 80 96 92 M66 108 Q82 104 98 114 M76 128 Q90 122 102 132"
+              fill="none"
+              stroke="#67e8f9"
+              strokeWidth="1.4"
+              strokeLinecap="round"
+            />
+            <path
+              d="M148 86 Q134 80 124 92 M154 108 Q138 104 122 114 M144 128 Q130 122 118 132"
+              fill="none"
+              stroke="#c084fc"
+              strokeWidth="1.4"
+              strokeLinecap="round"
+            />
+            <circle cx="110" cy="108" r="7" fill="#22d3ee" />
           </g>
+
+          {/* Outer Synaptic Nodes */}
+          {NODE_POSITIONS.map(([x, y], i) => (
+            <circle
+              key={i}
+              cx={x}
+              cy={y}
+              r="4.5"
+              fill="#07152c"
+              stroke={i % 2 === 0 ? palette.stroke : '#c084fc'}
+              strokeWidth="1.8"
+            />
+          ))}
         </svg>
       </div>
 

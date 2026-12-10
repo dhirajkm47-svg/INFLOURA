@@ -110,58 +110,93 @@ export const CommandSidebar: React.FC<CommandSidebarProps> = ({
         })}
       </nav>
 
-      {/* Bottom JARVIS Co-Pilot Standby Card (honest capability boundary — zero fake chat backend) */}
+      {/* Bottom Holographic AI Co-Pilot Portrait Card (honest capability boundary — zero fake chat backend) */}
       <div
         role="region"
         aria-label="INFLOURA Co-Pilot Assistant Standby"
-        className="rounded-2xl border border-cyan-500/35 bg-gradient-to-b from-slate-900/90 via-hud-surface/95 to-violet-950/45 p-3 shadow-lg shadow-cyan-950/35 space-y-2"
+        className="relative overflow-hidden rounded-2xl border border-cyan-400/45 bg-gradient-to-b from-slate-900/90 via-[#081329]/95 to-violet-950/55 p-3 shadow-[0_0_26px_-8px_rgba(34,211,238,0.42)] space-y-2.5"
       >
-        <div className="flex items-center gap-2.5">
-          <div className="relative w-10 h-10 rounded-xl border border-cyan-400/45 bg-slate-950/90 flex items-center justify-center shrink-0 overflow-hidden shadow-inner shadow-cyan-500/25">
-            <svg viewBox="0 0 64 64" className="w-8 h-8" aria-hidden="true">
-              <defs>
-                <radialGradient id="jarvisAura" cx="50%" cy="40%" r="55%">
-                  <stop offset="0%" stopColor="#22d3ee" stopOpacity="0.45" />
-                  <stop offset="65%" stopColor="#8b5cf6" stopOpacity="0.18" />
-                  <stop offset="100%" stopColor="#090d16" stopOpacity="0" />
-                </radialGradient>
-              </defs>
-              <circle cx="32" cy="32" r="28" fill="url(#jarvisAura)" />
-              <circle cx="32" cy="24" r="10" fill="none" stroke="#22d3ee" strokeWidth="1.6" />
-              <path
-                d="M15 52c2.5-9 9.5-14 17-14s14.5 5 17 14"
-                fill="none"
-                stroke="#38bdf8"
-                strokeWidth="1.6"
-                strokeLinecap="round"
-              />
-              <circle cx="28" cy="23" r="1.4" fill="#67e8f9" />
-              <circle cx="36" cy="23" r="1.4" fill="#67e8f9" />
-              <circle cx="32" cy="32" r="25" fill="none" stroke="rgba(139,92,246,0.45)" strokeDasharray="3 4" strokeWidth="1" />
-            </svg>
-          </div>
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-6 top-0 h-px bg-gradient-to-r from-transparent via-cyan-300/80 to-transparent"
+        />
 
-          <div className="min-w-0">
+        {/* Large Futuristic Holographic Co-Pilot Bust */}
+        <div className="relative h-24 w-full rounded-xl border border-cyan-400/35 bg-gradient-to-b from-[#07152e] via-[#0a1c3f] to-[#131130] overflow-hidden flex items-end justify-center shadow-inner shadow-cyan-500/20">
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_50%_38%,rgba(34,211,238,0.34),rgba(59,130,246,0.14)_45%,transparent_72%)]"
+          />
+          <svg viewBox="0 0 180 120" className="w-full h-full relative z-10" aria-hidden="true">
+            <defs>
+              <linearGradient id="copilotArmor" x1="0%" y1="0%" x2="100%" y2="100%">
+                <stop offset="0%" stopColor="#22d3ee" stopOpacity="0.9" />
+                <stop offset="55%" stopColor="#3b82f6" stopOpacity="0.72" />
+                <stop offset="100%" stopColor="#a855f7" stopOpacity="0.85" />
+              </linearGradient>
+              <radialGradient id="copilotHalo" cx="50%" cy="42%" r="48%">
+                <stop offset="0%" stopColor="#67e8f9" stopOpacity="0.55" />
+                <stop offset="70%" stopColor="#3b82f6" stopOpacity="0.16" />
+                <stop offset="100%" stopColor="#090d16" stopOpacity="0" />
+              </radialGradient>
+            </defs>
+            <circle cx="90" cy="52" r="48" fill="url(#copilotHalo)" />
+            <circle cx="90" cy="54" r="42" fill="none" stroke="rgba(34,211,238,0.45)" strokeWidth="1" strokeDasharray="4 4" />
+            <circle cx="90" cy="54" r="34" fill="none" stroke="rgba(168,85,247,0.45)" strokeWidth="1" />
+            {/* Futuristic Shoulders & Collar Armor */}
+            <path
+              d="M36 120 C42 94, 62 84, 90 84 C118 84, 138 94, 144 120 Z"
+              fill="rgba(8,24,52,0.9)"
+              stroke="url(#copilotArmor)"
+              strokeWidth="1.8"
+            />
+            <path d="M64 89 L90 105 L116 89" fill="none" stroke="#67e8f9" strokeWidth="1.5" strokeOpacity="0.85" />
+            <circle cx="90" cy="107" r="3.2" fill="#22d3ee" />
+            {/* Neck & Luminous Hair Silhouette */}
+            <rect x="82" y="68" width="16" height="18" rx="6" fill="rgba(14,35,68,0.95)" stroke="#38bdf8" strokeWidth="1.2" />
+            <path
+              d="M58 58 C56 26, 72 16, 90 16 C108 16, 124 26, 122 58 C121 74, 114 82, 108 86 L104 68 C108 58, 108 42, 102 34 C96 27, 84 27, 78 34 C72 42, 72 58, 76 68 L72 86 C66 82, 59 74, 58 58 Z"
+              fill="rgba(14,116,144,0.42)"
+              stroke="url(#copilotArmor)"
+              strokeWidth="1.4"
+            />
+            {/* Face & Glowing Cyber Visor */}
+            <ellipse cx="90" cy="49" rx="16" ry="20" fill="rgba(15,38,72,0.95)" stroke="#67e8f9" strokeWidth="1.4" />
+            <path d="M76 47 Q90 43 104 47" fill="none" stroke="#a5f3fc" strokeWidth="1.3" />
+            <circle cx="84" cy="48" r="2" fill="#67e8f9" />
+            <circle cx="96" cy="48" r="2" fill="#67e8f9" />
+            {/* Comms Headset Nodes */}
+            <circle cx="71" cy="50" r="4.5" fill="#082f49" stroke="#22d3ee" strokeWidth="1.6" />
+            <circle cx="109" cy="50" r="4.5" fill="#082f49" stroke="#a855f7" strokeWidth="1.6" />
+            <path d="M71 54 L80 61" stroke="#38bdf8" strokeWidth="1.3" strokeLinecap="round" />
+          </svg>
+        </div>
+
+        <div>
+          <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 font-mono text-xs font-bold text-slate-100 tracking-wider">
               <Sparkles className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
               <span>JARVIS</span>
             </div>
-            <p className="text-[11px] text-cyan-200/85 leading-snug mt-0.5">
-              Your AI Marketing Co-Pilot is ready...
-            </p>
+            <span className="px-1.5 py-0.5 rounded border border-cyan-500/40 bg-cyan-950/70 text-[9px] font-mono uppercase tracking-widest text-cyan-300">
+              STANDBY
+            </span>
           </div>
+          <p className="text-[11px] text-cyan-200/90 leading-snug mt-1">
+            Your AI Marketing Co-Pilot is ready...
+          </p>
         </div>
 
-        <p className="text-[10px] font-mono text-slate-400 leading-relaxed border-t border-slate-800/80 pt-2">
+        <p className="text-[10px] font-mono text-slate-400 leading-relaxed border-t border-cyan-500/20 pt-2">
           {isReadOnly
             ? 'Standby telemetry link (read-only mode). Conversational LLM chat not active.'
-            : 'Standby telemetry link • Inspect persisted trends, drafts, and stage logs.'}
+            : 'Standby telemetry link • Open persisted Intelligence & signals.'}
         </p>
 
         <button
           type="button"
           onClick={() => onSelectItem(SIDEBAR_NAV_ITEMS[1]!)}
-          className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-gradient-to-r from-cyan-500/20 via-blue-600/25 to-violet-600/25 border border-cyan-400/50 text-xs font-mono font-semibold text-cyan-100 hover:border-cyan-300 hover:from-cyan-500/30 hover:to-violet-500/35 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/80"
+          className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-gradient-to-r from-cyan-500/25 via-blue-600/35 to-violet-600/30 border border-cyan-300/60 text-xs font-mono font-semibold text-cyan-50 shadow-[0_0_16px_-4px_rgba(34,211,238,0.55)] hover:border-cyan-200 hover:from-cyan-500/35 hover:to-violet-500/40 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/80"
         >
           <span>Inspect Intelligence</span>
           <ArrowRight className="w-3.5 h-3.5" />

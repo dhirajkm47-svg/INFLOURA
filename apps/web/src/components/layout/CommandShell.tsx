@@ -85,7 +85,7 @@ export const CommandShell: React.FC<CommandShellProps> = ({
         {/* Desktop Futuristic Left Sidebar (lg+) */}
         <aside
           aria-label="INFLOURA desktop navigation sidebar"
-          className="hidden lg:flex lg:flex-col lg:w-60 xl:w-64 shrink-0 border-r border-cyan-500/20 bg-slate-950/75 backdrop-blur-md p-3 lg:sticky lg:top-16 lg:h-[calc(100vh-4rem)] lg:overflow-y-auto"
+          className="hidden lg:flex lg:flex-col lg:w-60 xl:w-64 shrink-0 border-r border-cyan-400/25 bg-[#050d1e]/75 backdrop-blur-xl p-3 shadow-[6px_0_30px_-14px_rgba(34,211,238,0.2)] lg:sticky lg:top-16 lg:h-[calc(100vh-4rem)] lg:overflow-y-auto"
         >
           <CommandSidebar
             activeSidebarId={resolvedSidebarId}

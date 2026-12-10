@@ -238,7 +238,11 @@ export const Navbar: React.FC<NavbarProps> = ({
 
   return (
     <header className="sticky top-0 z-40">
-      <div className="bg-slate-950/90 border-b border-cyan-500/25 backdrop-blur-md shadow-[0_8px_30px_rgba(0,0,0,0.55)]">
+      <div className="relative bg-gradient-to-b from-[#07142b]/95 via-[#050d1f]/90 to-[#040917]/88 border-b border-cyan-400/30 backdrop-blur-xl shadow-[0_10px_36px_rgba(6,182,212,0.16)]">
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-cyan-300/70 to-transparent"
+        />
         <div className="max-w-[1600px] mx-auto px-4 sm:px-6">
           <div className="flex items-center justify-between h-16 gap-3">
             {/* Brand Lockup + Responsive Navigation Toggle */}
@@ -250,7 +254,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                 aria-expanded={mobileMenuOpen}
                 aria-controls="mobile-command-nav"
                 aria-label={mobileMenuOpen ? 'Close navigation menu' : 'Open navigation menu'}
-                className="lg:hidden inline-flex items-center justify-center p-2 rounded-lg border border-cyan-500/35 bg-slate-900/90 text-cyan-200 hover:border-cyan-400 hover:text-white transition-colors"
+                className="lg:hidden inline-flex items-center justify-center p-2 rounded-lg border border-cyan-400/45 bg-slate-900/90 text-cyan-200 hover:border-cyan-300 hover:text-white transition-colors"
               >
                 {mobileMenuOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
               </button>
@@ -260,17 +264,17 @@ export const Navbar: React.FC<NavbarProps> = ({
                 onClick={() => onSelectTab('runs')}
                 className="flex items-center gap-3 text-left rounded-lg py-1 pr-2 hover:opacity-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/75 transition-opacity min-w-0"
               >
-                <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-cyan-400 via-blue-500 to-violet-600 flex items-center justify-center shadow-[0_0_20px_rgba(34,211,238,0.35)] flex-shrink-0">
-                  <Hexagon className="w-5 h-5 text-slate-950 stroke-[2.2]" />
+                <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-cyan-300 via-sky-500 to-violet-600 flex items-center justify-center shadow-[0_0_24px_rgba(34,211,238,0.55)] border border-cyan-200/40 flex-shrink-0">
+                  <Hexagon className="w-5 h-5 text-slate-950 stroke-[2.3]" />
                 </div>
                 <div className="min-w-0 overflow-hidden">
-                  <div className="font-bold text-base sm:text-lg tracking-[0.14em] text-slate-100 flex items-center gap-2 font-mono">
+                  <div className="font-bold text-base sm:text-lg tracking-[0.16em] text-white flex items-center gap-2 font-mono drop-shadow-[0_0_10px_rgba(34,211,238,0.35)]">
                     <span className="truncate">INFLOURA</span>
-                    <span className="hidden xl:inline-block text-[10px] font-semibold uppercase tracking-widest px-2 py-0.5 bg-cyan-950/90 text-cyan-300 border border-cyan-500/45 rounded-full whitespace-nowrap">
+                    <span className="hidden xl:inline-block text-[10px] font-semibold uppercase tracking-widest px-2 py-0.5 bg-cyan-950/90 text-cyan-200 border border-cyan-400/50 rounded-full whitespace-nowrap shadow-[0_0_12px_rgba(34,211,238,0.25)]">
                       COMMAND CENTER
                     </span>
                   </div>
-                  <p className="hidden lg:block text-[11px] text-cyan-200/75 truncate">
+                  <p className="hidden lg:block text-[11px] text-cyan-200/80 truncate">
                     AI-Powered Marketing Intelligence &amp; Execution
                   </p>
                 </div>

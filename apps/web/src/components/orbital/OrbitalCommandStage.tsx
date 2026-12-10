@@ -195,12 +195,24 @@ export const OrbitalCommandStage: React.FC<OrbitalCommandStageProps> = ({
       role="region"
       aria-label={title}
       className={`relative w-full overflow-hidden rounded-xl border border-cyan-500/35 bg-hud-abyss/90 ${
-        compact ? 'h-[260px] sm:h-[290px]' : 'h-[320px] sm:h-[380px] lg:h-[430px]'
+        compact ? 'h-[310px] sm:h-[340px]' : 'h-[360px] sm:h-[420px] lg:h-[460px]'
       } hud-orbital-stage ${className}`}
     >
       <span className="sr-only">
         Illustrative INFLOURA channel topology centered around Earth with YouTube, Instagram, LinkedIn, and X orbital tracks. Does not represent live account publishing or connection telemetry.
       </span>
+
+      {/* Top Holographic Projector Beam & Floor Pedestal Glow */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-x-0 top-0 h-32 mx-auto w-44 hud-holo-projector-beam"
+        style={{ zIndex: 0 }}
+      />
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-x-6 bottom-0 h-20 hud-holo-pedestal"
+        style={{ zIndex: 0 }}
+      />
 
       {/* Layered atmospheric hologram glow + subtle concentric energy rings behind Earth */}
       <div aria-hidden="true" className="pointer-events-none absolute inset-0 hud-hero-glow" style={{ zIndex: 0 }} />
@@ -208,41 +220,45 @@ export const OrbitalCommandStage: React.FC<OrbitalCommandStageProps> = ({
         aria-hidden="true"
         viewBox="0 0 600 440"
         preserveAspectRatio="xMidYMid meet"
-        className="pointer-events-none absolute inset-0 w-full h-full opacity-55"
+        className="pointer-events-none absolute inset-0 w-full h-full opacity-80"
         style={{ zIndex: 1 }}
       >
         <defs>
           <linearGradient id="haloGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-            <stop offset="0%" stopColor="#22d3ee" stopOpacity="0.45" />
-            <stop offset="50%" stopColor="#3b82f6" stopOpacity="0.22" />
-            <stop offset="100%" stopColor="#8b5cf6" stopOpacity="0.45" />
+            <stop offset="0%" stopColor="#22d3ee" stopOpacity="0.65" />
+            <stop offset="50%" stopColor="#38bdf8" stopOpacity="0.32" />
+            <stop offset="100%" stopColor="#a855f7" stopOpacity="0.65" />
           </linearGradient>
         </defs>
-        <ellipse cx="300" cy="220" rx="220" ry="155" fill="none" stroke="url(#haloGrad)" strokeWidth="1" strokeDasharray="4 6" />
-        <ellipse cx="300" cy="220" rx="185" ry="185" fill="none" stroke="rgba(34,211,238,0.18)" strokeWidth="1" />
-        <ellipse cx="300" cy="365" rx="195" ry="26" fill="none" stroke="rgba(139,92,246,0.32)" strokeWidth="1.2" />
+        <ellipse cx="300" cy="215" rx="245" ry="165" fill="none" stroke="url(#haloGrad)" strokeWidth="1.2" strokeDasharray="5 6" />
+        <ellipse cx="300" cy="215" rx="205" ry="195" fill="none" stroke="rgba(34,211,238,0.28)" strokeWidth="1.2" />
+        {/* Layered Holographic Base Pedestal Rings */}
+        <ellipse cx="300" cy="396" rx="225" ry="28" fill="none" stroke="rgba(34,211,238,0.55)" strokeWidth="1.6" />
+        <ellipse cx="300" cy="404" rx="185" ry="20" fill="none" stroke="rgba(168,85,247,0.48)" strokeWidth="1.3" strokeDasharray="8 6" />
+        <ellipse cx="300" cy="410" rx="135" ry="13" fill="none" stroke="rgba(103,232,249,0.45)" strokeWidth="1" />
       </svg>
 
       {/* Clear non-telemetry disclaimer label */}
-      <div className="absolute top-3 left-3 right-3 z-10 pointer-events-none flex items-center justify-between gap-2">
-        <span className="px-2 py-0.5 rounded border border-cyan-500/35 bg-slate-950/85 text-[10px] font-mono uppercase tracking-widest text-cyan-300 whitespace-nowrap">
+      <div className="absolute top-2.5 left-2.5 right-2.5 z-10 pointer-events-none flex items-center justify-between gap-2">
+        <span className="px-2 py-0.5 rounded border border-cyan-500/40 bg-slate-950/75 text-[9px] font-mono uppercase tracking-widest text-cyan-300/90 whitespace-nowrap backdrop-blur-sm">
           ILLUSTRATIVE CHANNEL TOPOLOGY
         </span>
-        <span className="hidden 2xl:inline-block px-2 py-0.5 rounded border border-violet-500/35 bg-slate-950/85 text-[9px] font-mono uppercase tracking-widest text-violet-300 whitespace-nowrap shrink-0">
+        <span className="hidden 2xl:inline-block px-2 py-0.5 rounded border border-violet-500/35 bg-slate-950/75 text-[9px] font-mono uppercase tracking-widest text-violet-300 whitespace-nowrap shrink-0 backdrop-blur-sm">
           4-CHANNEL ORBITAL GRID
         </span>
       </div>
 
-      {/* Centered Holographic Identity Stamp Framing Earth Sphere */}
+      {/* Centered Holographic Identity Stamp Floating Cleanly Over Globe Equator */}
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute inset-x-0 bottom-3.5 z-20 flex flex-col items-center justify-center text-center px-4"
+        className="pointer-events-none absolute inset-x-0 top-1/2 -translate-y-1/2 z-20 flex flex-col items-center justify-center text-center px-4"
       >
-        <div className="px-3.5 py-1.5 rounded-full border border-cyan-400/35 bg-slate-950/80 backdrop-blur-sm shadow-[0_0_24px_rgba(34,211,238,0.22)]">
-          <div className="font-mono text-xs sm:text-sm font-bold tracking-[0.26em] text-slate-100">
+        <div className="px-3 py-1.5 rounded-2xl bg-[radial-gradient(ellipse_at_center,rgba(3,10,24,0.68)_0%,rgba(3,10,24,0.35)_58%,transparent_85%)]">
+          <div className="font-mono text-xl sm:text-2xl font-bold tracking-[0.28em] text-white drop-shadow-[0_2px_14px_rgba(34,211,238,0.85)]">
             INFLOURA
           </div>
-          <div className="font-mono text-[9px] sm:text-[10px] tracking-[0.18em] text-cyan-300/90 uppercase">
+          <div className="h-px w-32 mx-auto my-1 bg-gradient-to-r from-transparent via-cyan-300/85 to-transparent" />
+          <div className="font-mono text-[9px] sm:text-[10px] tracking-[0.18em] text-cyan-200 uppercase drop-shadow-[0_1px_6px_rgba(3,10,24,0.95)]">
             Plan • Create • Approve • Execute
           </div>
         </div>
