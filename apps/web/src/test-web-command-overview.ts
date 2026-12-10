@@ -875,8 +875,14 @@ export async function runWebCommandOverviewTests(): Promise<{
       })
     );
     assert.ok(shellHtml.includes('lg:sticky lg:top-16'));
+    assert.ok(shellHtml.includes('hidden lg:flex items-center'));
     assert.ok(shellHtml.includes('Scale: 0–142'));
     assert.ok(shellHtml.includes('Monetary • Separate Scale'));
+    assert.ok(
+      !/truncate[^"]*">[^<]*Monetary • Separate Scale/.test(shellHtml) &&
+        !/<div class="[^"]*truncate[^"]*">mrr_inr/.test(shellHtml),
+      'Monetary INR descriptor must not apply truncate ellipsis clipping'
+    );
     assert.ok(shellHtml.includes('₹95,000'));
 
     const aiHtml = renderToStaticMarkup(

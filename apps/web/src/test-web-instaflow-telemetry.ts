@@ -250,6 +250,47 @@ export async function runWebInstaFlowTelemetryTests(): Promise<{
     assert.ok(html.includes('142'));
     assert.ok(html.includes('Conversions: 8'));
     assert.ok(html.includes('40,000'));
+    assert.ok(
+      html.includes('Mock sandbox telemetry via controlled Step 21/22 API boundary (non-live data)'),
+      'act_mock_* attribution action IDs must render mock sandbox telemetry subtitle'
+    );
+
+    const verifiedLiveHtml = renderToStaticMarkup(
+      React.createElement(InstaFlowTelemetryView, {
+        productFacts: null,
+        metrics,
+        attribution: {
+          ...attribution,
+          attributions: [
+            {
+              actionId: 'act_live_creator_reel_001',
+              conversionsCount: 8,
+              attributedSignups: 34,
+              attributedRevenueInr: 40000,
+              lastEventAt: '2026-12-09T08:00:00.000Z',
+            },
+          ],
+        },
+        instaFlowApiVersion: '2.4.0',
+      })
+    );
+    assert.ok(
+      verifiedLiveHtml.includes('Verified telemetry ingested via controlled Step 21/22 API boundary'),
+      'Non-mock source + non-mock action ID must render verified telemetry subtitle'
+    );
+
+    const mockVersionHtml = renderToStaticMarkup(
+      React.createElement(InstaFlowTelemetryView, {
+        productFacts: null,
+        metrics,
+        attribution: null,
+        instaFlowApiVersion: '1.0.0-mock',
+      })
+    );
+    assert.ok(
+      mockVersionHtml.includes('Mock sandbox telemetry via controlled Step 21/22 API boundary (non-live data)'),
+      '1.0.0-mock health version must render honest mock sandbox telemetry subtitle'
+    );
   });
 
   // 7. intelligenceApi.getInstaFlowProduct decodes canonical API response shape cleanly

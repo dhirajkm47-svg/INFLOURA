@@ -12,6 +12,7 @@ interface InstaFlowTelemetryViewProps {
   productFacts: InstaFlowProductFacts | null;
   metrics: InstaFlowMetricsResponse | null;
   attribution: InstaFlowAttributionResponse | null;
+  instaFlowApiVersion?: string | null | undefined;
 }
 
 export interface NormalizedProductCapability {
@@ -157,6 +158,7 @@ export const InstaFlowTelemetryView: React.FC<InstaFlowTelemetryViewProps> = ({
   productFacts,
   metrics,
   attribution,
+  instaFlowApiVersion = null,
 }) => {
   const normalizedFacts = normalizeInstaFlowProductFacts(productFacts);
   const metricEntries = Array.isArray(metrics?.metrics) ? metrics.metrics : [];
@@ -164,6 +166,12 @@ export const InstaFlowTelemetryView: React.FC<InstaFlowTelemetryViewProps> = ({
     ? attribution.attributions
     : [];
   const legacyAttributionEvents = Array.isArray(attribution?.events) ? attribution.events : [];
+  const isMockTelemetry =
+    (typeof metrics?.source === 'string' && /mock/i.test(metrics.source)) ||
+    (typeof attribution?.source === 'string' && /mock/i.test(attribution.source)) ||
+    (typeof instaFlowApiVersion === 'string' && /mock/i.test(instaFlowApiVersion)) ||
+    canonicalAttributions.some((item) => typeof item.actionId === 'string' && /mock/i.test(item.actionId)) ||
+    legacyAttributionEvents.some((evt) => typeof evt.actionId === 'string' && /mock/i.test(evt.actionId));
 
   return (
     <div className="space-y-6 font-mono text-xs">
@@ -289,7 +297,11 @@ export const InstaFlowTelemetryView: React.FC<InstaFlowTelemetryViewProps> = ({
             <span>InstaFlow Telemetry & Growth Metrics</span>
           </div>
         }
-        subtitle="Live telemetry ingested via controlled Step 21/22 API boundary"
+        subtitle={
+          isMockTelemetry
+            ? 'Mock sandbox telemetry via controlled Step 21/22 API boundary (non-live data)'
+            : 'Verified telemetry ingested via controlled Step 21/22 API boundary'
+        }
       >
         {metricEntries.length > 0 ? (
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">

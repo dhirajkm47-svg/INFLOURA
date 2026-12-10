@@ -225,10 +225,10 @@ export const OrbitalCommandStage: React.FC<OrbitalCommandStageProps> = ({
 
       {/* Clear non-telemetry disclaimer label */}
       <div className="absolute top-3 left-3 right-3 z-10 pointer-events-none flex items-center justify-between gap-2">
-        <span className="px-2 py-0.5 rounded border border-cyan-500/35 bg-slate-950/85 text-[10px] font-mono uppercase tracking-widest text-cyan-300">
+        <span className="px-2 py-0.5 rounded border border-cyan-500/35 bg-slate-950/85 text-[10px] font-mono uppercase tracking-widest text-cyan-300 whitespace-nowrap">
           ILLUSTRATIVE CHANNEL TOPOLOGY
         </span>
-        <span className="hidden sm:inline-block px-2 py-0.5 rounded border border-violet-500/35 bg-slate-950/85 text-[9px] font-mono uppercase tracking-widest text-violet-300">
+        <span className="hidden 2xl:inline-block px-2 py-0.5 rounded border border-violet-500/35 bg-slate-950/85 text-[9px] font-mono uppercase tracking-widest text-violet-300 whitespace-nowrap shrink-0">
           4-CHANNEL ORBITAL GRID
         </span>
       </div>

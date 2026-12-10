@@ -263,14 +263,14 @@ export const Navbar: React.FC<NavbarProps> = ({
                 <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-cyan-400 via-blue-500 to-violet-600 flex items-center justify-center shadow-[0_0_20px_rgba(34,211,238,0.35)] flex-shrink-0">
                   <Hexagon className="w-5 h-5 text-slate-950 stroke-[2.2]" />
                 </div>
-                <div className="min-w-0">
+                <div className="min-w-0 overflow-hidden">
                   <div className="font-bold text-base sm:text-lg tracking-[0.14em] text-slate-100 flex items-center gap-2 font-mono">
-                    <span>INFLOURA</span>
-                    <span className="hidden xl:inline-block text-[10px] font-semibold uppercase tracking-widest px-2 py-0.5 bg-cyan-950/90 text-cyan-300 border border-cyan-500/45 rounded-full">
+                    <span className="truncate">INFLOURA</span>
+                    <span className="hidden xl:inline-block text-[10px] font-semibold uppercase tracking-widest px-2 py-0.5 bg-cyan-950/90 text-cyan-300 border border-cyan-500/45 rounded-full whitespace-nowrap">
                       COMMAND CENTER
                     </span>
                   </div>
-                  <p className="hidden sm:block text-[11px] text-cyan-200/75 truncate">
+                  <p className="hidden lg:block text-[11px] text-cyan-200/75 truncate">
                     AI-Powered Marketing Intelligence &amp; Execution
                   </p>
                 </div>
@@ -279,7 +279,7 @@ export const Navbar: React.FC<NavbarProps> = ({
 
             {/* Right Status, Notification Bell, Operator Account & Cycle Trigger */}
             <div className="flex items-center gap-2 sm:gap-3 flex-shrink-0">
-              <div className="hidden md:flex items-center">
+              <div className="hidden lg:flex items-center">
                 <Badge variant={healthMeta.variant} size="sm" pulse={healthMeta.pulse}>
                   <span>{healthMeta.operationalLabel}</span>
                 </Badge>
@@ -316,7 +316,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                       type="button"
                       onClick={onOpenAuthModal}
                       title="Sign in with an Operator API key for write actions"
-                      className="ml-1 text-[10px] text-cyan-300 hover:text-cyan-100 underline underline-offset-2 transition-colors"
+                      className="ml-1 text-[10px] text-cyan-300 hover:text-cyan-100 underline underline-offset-2 transition-colors rounded px-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/80 whitespace-nowrap"
                     >
                       Operator Sign In
                     </button>

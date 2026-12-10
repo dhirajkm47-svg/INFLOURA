@@ -29,10 +29,15 @@ import { TimelineEdlWorkbench } from '../components/video-studio/TimelineEdlWork
 import { RenderOutputAndEvaluationPanel } from '../components/video-studio/RenderOutputAndEvaluationPanel.js';
 import { Badge, getStatusBadgeVariant } from '../components/common/Badge.js';
 import { Button } from '../components/common/Button.js';
+import { StatusStateBanner } from '../components/hud/StatusStateBanner.js';
 
 type StudioSubTab = 'timeline' | 'media' | 'renders';
 
-export const VideoStudioPage: React.FC = () => {
+export interface VideoStudioPageProps {
+  readonly isReadOnly?: boolean | undefined;
+}
+
+export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({ isReadOnly = false }) => {
   const [workspaceId, setWorkspaceId] = useState('default');
   const [subTab, setSubTab] = useState<StudioSubTab>('timeline');
 
@@ -56,6 +61,17 @@ export const VideoStudioPage: React.FC = () => {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const loadWorkspaceData = useCallback(async () => {
+    if (isReadOnly) {
+      setCapabilities(null);
+      setProviders([]);
+      setAssets([]);
+      setQuota(null);
+      setProjects([]);
+      setSelectedProjectId(null);
+      setErrorMsg(null);
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     try {
       const [capsRes, provRes, libRes, projRes] = await Promise.all([
@@ -80,10 +96,10 @@ export const VideoStudioPage: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, [workspaceId]);
+  }, [workspaceId, isReadOnly]);
 
   const loadSelectedProjectDetails = useCallback(async () => {
-    if (!selectedProjectId) {
+    if (isReadOnly || !selectedProjectId) {
       setProjectAssets([]);
       setEdlRecord(null);
       setScenePlans([]);
@@ -114,12 +130,13 @@ export const VideoStudioPage: React.FC = () => {
     } catch (e: unknown) {
       setErrorMsg((e as Error)?.message || 'Failed to load project workspace.');
     }
-  }, [workspaceId, selectedProjectId]);
+  }, [workspaceId, selectedProjectId, isReadOnly]);
 
   const refreshAll = useCallback(async () => {
+    if (isReadOnly) return;
     await loadWorkspaceData();
     await loadSelectedProjectDetails();
-  }, [loadWorkspaceData, loadSelectedProjectDetails]);
+  }, [loadWorkspaceData, loadSelectedProjectDetails, isReadOnly]);
 
   useEffect(() => {
     loadWorkspaceData();
@@ -131,6 +148,10 @@ export const VideoStudioPage: React.FC = () => {
 
   const handleCreateProject = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isReadOnly) {
+      setErrorMsg('Read-Only Demo Mode: operator authentication required to create video projects.');
+      return;
+    }
     if (!newTitle.trim()) return;
     try {
       const created = await videoStudioApi.createProject(workspaceId, { title: newTitle.trim() });
@@ -149,7 +170,7 @@ export const VideoStudioPage: React.FC = () => {
       {/* Studio HUD Header */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div>
-          <h2 className="text-xl font-bold text-slate-100 flex items-center gap-2.5 tracking-wide">
+          <h2 className="text-xl font-bold text-slate-100 flex flex-wrap items-center gap-2.5 tracking-wide">
             <span className="p-1.5 rounded-lg bg-cyan-950/80 border border-cyan-500/40 text-cyan-400">
               <Film className="w-5 h-5" />
             </span>
@@ -169,13 +190,17 @@ export const VideoStudioPage: React.FC = () => {
             <input
               type="text"
               value={workspaceId}
+              disabled={isReadOnly}
+              aria-label="Workspace ID"
               onChange={(e) => setWorkspaceId(e.target.value.trim() || 'default')}
-              className="bg-transparent text-cyan-300 w-24 focus:outline-none"
+              className="bg-transparent text-cyan-300 w-24 focus:outline-none disabled:opacity-50 disabled:cursor-not-allowed"
             />
           </div>
           <Button
             size="sm"
             variant="outline"
+            disabled={isReadOnly}
+            title={isReadOnly ? 'Operator authentication required to sync workspace media' : undefined}
             leftIcon={<RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin text-cyan-400' : ''}`} />}
             onClick={refreshAll}
           >
@@ -184,13 +209,23 @@ export const VideoStudioPage: React.FC = () => {
         </div>
       </div>
 
+      {isReadOnly && (
+        <StatusStateBanner
+          variant="info"
+          title="Read-Only Demo Access Active"
+          message="Workspace Video Studio projects, media asset uploads, EDL editing, and render triggers require an authenticated Operator API key with workspace membership."
+        />
+      )}
+
       {/* Capabilities + AI Providers Matrix (Truthful statuses, zero fake LIVE badges) */}
-      <CapabilityTelemetryBar
-        workspaceId={workspaceId}
-        capabilities={capabilities}
-        providers={providers}
-        onRefresh={loadWorkspaceData}
-      />
+      {!isReadOnly && (
+        <CapabilityTelemetryBar
+          workspaceId={workspaceId}
+          capabilities={capabilities}
+          providers={providers}
+          onRefresh={loadWorkspaceData}
+        />
+      )}
 
       {errorMsg && (
         <div className="p-3 bg-rose-950/80 border border-rose-800 rounded-lg text-rose-200 flex items-center gap-2">
@@ -228,8 +263,10 @@ export const VideoStudioPage: React.FC = () => {
                 <Button
                   size="sm"
                   variant="secondary"
+                  disabled={isReadOnly}
                   leftIcon={<CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />}
                   onClick={async () => {
+                    if (isReadOnly) return;
                     await videoStudioApi.transitionProjectToReady(
                       workspaceId,
                       selectedProject.id,
@@ -245,15 +282,24 @@ export const VideoStudioPage: React.FC = () => {
           )}
         </div>
 
-        <form onSubmit={handleCreateProject} className="flex items-center gap-2">
+        <form onSubmit={handleCreateProject} className="flex flex-wrap items-center gap-2 w-full lg:w-auto">
           <input
             type="text"
             value={newTitle}
+            disabled={isReadOnly}
             onChange={(e) => setNewTitle(e.target.value)}
-            placeholder="New video project title..."
-            className="bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 text-slate-200 w-52"
+            placeholder={isReadOnly ? 'Sign in as Operator to create...' : 'New video project title...'}
+            aria-label="New video project title"
+            className="bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 text-slate-200 flex-1 min-w-[160px] sm:w-52 disabled:opacity-50 disabled:cursor-not-allowed"
           />
-          <Button type="submit" size="sm" variant="primary" leftIcon={<Plus className="w-3.5 h-3.5" />}>
+          <Button
+            type="submit"
+            size="sm"
+            variant="primary"
+            disabled={isReadOnly}
+            title={isReadOnly ? 'Operator authentication required to create projects' : undefined}
+            leftIcon={<Plus className="w-3.5 h-3.5" />}
+          >
             Create Project
           </Button>
         </form>
@@ -261,7 +307,7 @@ export const VideoStudioPage: React.FC = () => {
 
       {/* Workspace Sub-Navigation */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-2">
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {(
             [
               { id: 'timeline', label: 'Scene Plan, Timeline & EDL' },
@@ -292,14 +338,20 @@ export const VideoStudioPage: React.FC = () => {
 
       {/* Workspace Active Panel */}
       {subTab === 'media' && (
-        <MediaLibraryPanel
-          workspaceId={workspaceId}
-          projectId={selectedProjectId}
-          assets={assets}
-          projectAssets={projectAssets}
-          quota={quota}
-          onRefresh={refreshAll}
-        />
+        isReadOnly ? (
+          <div className="jarvis-hud-panel rounded-xl p-8 text-center text-slate-400">
+            Workspace Media Library &amp; Quotas require Operator sign-in in Read-Only Demo Mode.
+          </div>
+        ) : (
+          <MediaLibraryPanel
+            workspaceId={workspaceId}
+            projectId={selectedProjectId}
+            assets={assets}
+            projectAssets={projectAssets}
+            quota={quota}
+            onRefresh={refreshAll}
+          />
+        )
       )}
 
       {subTab === 'timeline' && (

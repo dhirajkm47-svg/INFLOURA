@@ -581,6 +581,9 @@ export const App: React.FC = () => {
       case 'runs':
         setActiveSidebarId('command-center');
         break;
+      case 'video-studio':
+        setActiveSidebarId('content-studio');
+        break;
       case 'approvals':
         setActiveSidebarId('approval-center');
         break;
@@ -595,6 +598,9 @@ export const App: React.FC = () => {
         setActiveSidebarId('settings');
         break;
     }
+    if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    }
   }, []);
 
   const handleSelectSidebarItem = useCallback((item: SidebarNavItem) => {
@@ -606,10 +612,14 @@ export const App: React.FC = () => {
         nonce: prev.nonce + 1,
       }));
     }
-    if (item.focusRunsMonitor && typeof window !== 'undefined') {
-      window.requestAnimationFrame(() => {
-        runsDetailSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      });
+    if (typeof window !== 'undefined') {
+      if (item.focusRunsMonitor) {
+        window.requestAnimationFrame(() => {
+          runsDetailSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        });
+      } else if (typeof window.scrollTo === 'function') {
+        window.scrollTo({ top: 0, behavior: 'auto' });
+      }
     }
   }, []);
 
@@ -709,7 +719,7 @@ export const App: React.FC = () => {
                   onSelectTab={handleSelectTabDirect}
                 />
               )}
-              <div ref={runsDetailSectionRef}>
+              <div ref={runsDetailSectionRef} className="scroll-mt-20">
                 <RunsPage
                   launchRefreshNonce={runsLaunchSignal?.nonce}
                   launchedCycleId={runsLaunchSignal?.cycleId}
@@ -718,7 +728,7 @@ export const App: React.FC = () => {
               </div>
             </div>
           )}
-          {activeTab === 'video-studio' && <VideoStudioPage />}
+          {activeTab === 'video-studio' && <VideoStudioPage isReadOnly={isReadOnlyDemo} />}
           {activeTab === 'approvals' && <ApprovalsPage isReadOnly={isReadOnlyDemo} />}
           {activeTab === 'intelligence' && (
             <IntelligencePage

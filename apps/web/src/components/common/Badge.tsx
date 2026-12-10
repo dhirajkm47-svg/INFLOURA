@@ -73,7 +73,7 @@ export const Badge: React.FC<BadgeProps> = ({
 
   return (
     <span
-      className={`inline-flex items-center gap-1.5 font-mono font-medium rounded-md border ${sizeClasses} ${variantStyles[variant]}`}
+      className={`inline-flex items-center gap-1.5 font-mono font-medium rounded-md border whitespace-nowrap shrink-0 ${sizeClasses} ${variantStyles[variant]}`}
     >
       {pulse && (
         <span className="relative flex h-2 w-2">

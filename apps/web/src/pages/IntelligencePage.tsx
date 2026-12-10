@@ -13,6 +13,7 @@ import {
   type InstaFlowMetricsResponse,
   type InstaFlowAttributionResponse,
 } from '../api/intelligence.js';
+import { healthApi } from '../api/health.js';
 import { Button } from '../components/common/Button.js';
 import { HudPanel } from '../components/hud/HudPanel.js';
 import { StatusStateBanner } from '../components/hud/StatusStateBanner.js';
@@ -44,6 +45,7 @@ export const IntelligencePage: React.FC<IntelligencePageProps> = ({
   const [productFacts, setProductFacts] = useState<InstaFlowProductFacts | null>(null);
   const [metrics, setMetrics] = useState<InstaFlowMetricsResponse | null>(null);
   const [attribution, setAttribution] = useState<InstaFlowAttributionResponse | null>(null);
+  const [instaFlowApiVersion, setInstaFlowApiVersion] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -52,12 +54,13 @@ export const IntelligencePage: React.FC<IntelligencePageProps> = ({
     setIsRefreshing(true);
     try {
       const reportingWindow = createDefaultInstaFlowWindow();
-      const [trendData, oppData, productData, metricData, attrData] = await Promise.all([
+      const [trendData, oppData, productData, metricData, attrData, instaFlowHealth] = await Promise.all([
         intelligenceApi.listTrends().catch(() => []),
         intelligenceApi.listOpportunities().catch(() => []),
         intelligenceApi.getInstaFlowProduct().catch(() => null),
         intelligenceApi.getInstaFlowMetrics(reportingWindow).catch(() => null),
         intelligenceApi.getInstaFlowAttribution(reportingWindow).catch(() => null),
+        healthApi.getInstaFlowHealth().catch(() => null),
       ]);
 
       setTrends(trendData);
@@ -65,6 +68,7 @@ export const IntelligencePage: React.FC<IntelligencePageProps> = ({
       setProductFacts(productData);
       setMetrics(metricData);
       setAttribution(attrData);
+      setInstaFlowApiVersion(instaFlowHealth?.apiVersion ?? null);
       setError(null);
     } catch (err: unknown) {
       setError((err as Error)?.message || 'Failed to fetch intelligence data');
@@ -184,6 +188,7 @@ export const IntelligencePage: React.FC<IntelligencePageProps> = ({
                 productFacts={productFacts}
                 metrics={metrics}
                 attribution={attribution}
+                instaFlowApiVersion={instaFlowApiVersion}
               />
             )}
           </>
