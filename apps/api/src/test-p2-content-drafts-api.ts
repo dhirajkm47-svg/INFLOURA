@@ -28,6 +28,18 @@ export async function runP2ContentDraftsApiTests(): Promise<{
 
   initializeSchema(dbInstance);
 
+  // Seed active Step 70 orchestrator lease required by SqliteCycleRepository.acquireLock
+  const expiresIso = new Date(Date.now() + 300_000).toISOString();
+  const leaseNowIso = new Date().toISOString();
+  dbInstance.sqlite
+    .prepare(
+      `INSERT INTO worker_process_leases (
+        role, owner_instance_id, process_id, hostname,
+        lease_epoch, lease_expires_at, created_at, updated_at
+      ) VALUES ('EXECUTION_WORKER', 'inst_orchestrator', 1, 'localhost', 1, ?, ?, ?)`
+    )
+    .run(expiresIso, leaseNowIso, leaseNowIso);
+
   // Seed two isolated workspaces + memberships in workspace_memberships
   const now = new Date().toISOString();
   dbInstance.sqlite
