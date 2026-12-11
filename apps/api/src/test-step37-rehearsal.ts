@@ -65,7 +65,6 @@ export async function runLocalMockRehearsal(): Promise<{
 
   // Set environment secrets for ApiKeyAuthenticator
   process.env.INFLOURA_ADMIN_API_KEY = testAdminKey;
-  process.env.INFLOURA_OPERATOR_KEY = testOperatorKey;
   process.env.INFLOURA_READONLY_KEY = testReadOnlyKey;
   process.env.INSTAGRAM_EXECUTION_MODE = 'MOCK';
   process.env.INSTAGRAM_EXECUTION_ENABLED = 'false';

@@ -27,8 +27,6 @@ services:
         value: mock
       - key: INFLOURA_API_KEY
         generateValue: true
-      - key: INFLOURA_OPERATOR_KEY
-        generateValue: true
       - key: INFLOURA_READONLY_KEY
         generateValue: true
       - key: INFLOURA_MEDIA_TICKET_SECRET
