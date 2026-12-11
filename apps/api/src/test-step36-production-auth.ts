@@ -32,12 +32,10 @@ export async function runStep36ProductionAuthTests(): Promise<{
   const context = createApplicationContext({ dbInstance });
 
   const TEST_ADMIN_KEY = 'test_secret_admin_api_key_998877';
-  const TEST_OPERATOR_KEY = 'test_secret_operator_key_665544';
   const TEST_READONLY_KEY = 'test_secret_readonly_key_332211';
 
   const authenticator = new ApiKeyAuthenticator({
     adminKey: TEST_ADMIN_KEY,
-    operatorKey: TEST_OPERATOR_KEY,
     readOnlyKey: TEST_READONLY_KEY,
   });
 
@@ -113,19 +111,17 @@ export async function runStep36ProductionAuthTests(): Promise<{
     assert.ok(Array.isArray(body.data));
   });
 
-  // 5. Operator Key grants operator scopes and allows reading/writing cycles
-  await test('5. Operator API Key (x-api-key) authorizes operator actions', async () => {
+  // 5. Removed operator keys are not accepted
+  await test('5. Operator API Key is rejected', async () => {
     const res = await app.inject({
       method: 'GET',
       url: '/health/readiness',
       headers: {
-        'x-api-key': TEST_OPERATOR_KEY,
+        'x-api-key': 'test_secret_operator_key_665544',
       },
     });
 
-    assert.strictEqual(res.statusCode, 200);
-    const body = JSON.parse(res.payload);
-    assert.strictEqual(body.status, 'READY');
+    assert.strictEqual(res.statusCode, 401);
   });
 
   // 6. Read-Only Key allows read endpoints but rejects mutating actions with 403 Forbidden

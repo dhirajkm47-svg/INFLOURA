@@ -4,33 +4,8 @@ import type { ApiScope, IAuthenticator, RequestIdentity } from '../types.js';
 
 export interface ApiKeyAuthenticatorOptions {
   adminKey?: string | undefined;
-  operatorKey?: string | undefined;
   readOnlyKey?: string | undefined;
 }
-
-const OPERATOR_SCOPES: ApiScope[] = [
-  'approvals:read',
-  'approvals:write',
-  'cycles:read',
-  'cycles:write',
-  'content:read',
-  'content:write',
-  'trends:read',
-  'trends:write',
-  'opportunities:read',
-  'opportunities:write',
-  'analytics:read',
-  'optimization:read',
-  'optimization:write',
-  'instaflow:read',
-  'instaflow:sync',
-  'health:read',
-  'scheduler:read',
-  'scheduler:write',
-  'worker:read',
-  'worker:manage',
-  'outbox:write',
-];
 
 const READONLY_SCOPES: ApiScope[] = [
   'trends:read',
@@ -58,20 +33,17 @@ function constantTimeCompare(a: string, b: string): boolean {
 
 /**
  * Production Server-Side API Key Authenticator
- * Validates machine-to-machine and operator requests against constant-time compared server secrets.
+ * Validates admin and read-only requests against constant-time compared server secrets.
  */
 export class ApiKeyAuthenticator implements IAuthenticator {
   public readonly name = 'api_key_authenticator';
 
   private readonly adminKey?: string;
-  private readonly operatorKey?: string;
   private readonly readOnlyKey?: string;
 
   constructor(options?: ApiKeyAuthenticatorOptions) {
     const adminKey = options?.adminKey ?? process.env.INFLOURA_API_KEY ?? process.env.INFLOURA_ADMIN_API_KEY;
     if (adminKey) this.adminKey = adminKey;
-    const operatorKey = options?.operatorKey ?? process.env.INFLOURA_OPERATOR_KEY;
-    if (operatorKey) this.operatorKey = operatorKey;
     const readOnlyKey = options?.readOnlyKey ?? process.env.INFLOURA_READONLY_KEY;
     if (readOnlyKey) this.readOnlyKey = readOnlyKey;
   }
@@ -104,19 +76,7 @@ export class ApiKeyAuthenticator implements IAuthenticator {
       };
     }
 
-    // 2. Operator Key Match
-    if (this.operatorKey && constantTimeCompare(token, this.operatorKey)) {
-      return {
-        subject: 'human_operator',
-        authMethod: 'api_key_operator',
-        scopes: OPERATOR_SCOPES,
-        metadata: {
-          role: 'OPERATOR',
-        },
-      };
-    }
-
-    // 3. Read-Only Key Match
+    // 2. Read-Only Key Match
     if (this.readOnlyKey && constantTimeCompare(token, this.readOnlyKey)) {
       return {
         subject: 'readonly_viewer',

@@ -8,15 +8,10 @@ import {
   Sparkles,
   Sliders,
   Plus,
-  KeyRound,
-  ShieldCheck,
-  LogOut,
-  Film,
 } from 'lucide-react';
-import { Button } from '../common/Button.js';
 import { Badge } from '../common/Badge.js';
 
-export type NavTab = 'runs' | 'video-studio' | 'approvals' | 'intelligence' | 'optimization' | 'system';
+export type NavTab = 'runs' | 'approvals' | 'intelligence' | 'optimization' | 'system';
 
 interface NavbarProps {
   activeTab: NavTab;
@@ -24,11 +19,6 @@ interface NavbarProps {
   pendingApprovalsCount?: number;
   isApiHealthy?: boolean;
   onOpenNewRunModal: () => void;
-  isAuthenticated?: boolean;
-  operatorRole?: string | null;
-  operatorSubject?: string | null;
-  onOpenAuthModal?: () => void;
-  onSignOut?: () => void;
 }
 
 export const Navbar: React.FC<NavbarProps> = ({
@@ -37,22 +27,12 @@ export const Navbar: React.FC<NavbarProps> = ({
   pendingApprovalsCount = 0,
   isApiHealthy = true,
   onOpenNewRunModal,
-  isAuthenticated = false,
-  operatorRole = null,
-  operatorSubject = null,
-  onOpenAuthModal,
-  onSignOut,
 }) => {
   const tabs: Array<{ id: NavTab; label: string; icon: React.ReactNode; badge?: React.ReactNode }> = [
     {
       id: 'runs',
       label: 'Agent Runs',
       icon: <Activity className="w-4 h-4" />,
-    },
-    {
-      id: 'video-studio',
-      label: 'Video Studio',
-      icon: <Film className="w-4 h-4" />,
     },
     {
       id: 'approvals',
@@ -134,47 +114,15 @@ export const Navbar: React.FC<NavbarProps> = ({
               </Badge>
             </div>
 
-            {/* Operator Auth State */}
-            {isAuthenticated ? (
-              <div
-                className="flex items-center gap-1.5 bg-slate-900 border border-slate-700/80 rounded-lg px-2.5 py-1 text-xs font-mono"
-                title={operatorSubject ? `Subject: ${operatorSubject}` : undefined}
-              >
-                <ShieldCheck className="w-3.5 h-3.5 text-cyan-400" />
-                <span className="text-slate-200 font-semibold">{operatorRole || 'OPERATOR'}</span>
-                {onSignOut && (
-                  <button
-                    type="button"
-                    onClick={onSignOut}
-                    title="Sign Out"
-                    className="ml-1 text-slate-500 hover:text-rose-400 p-0.5 rounded transition-colors focus:outline-none"
-                  >
-                    <LogOut className="w-3 h-3" />
-                  </button>
-                )}
-              </div>
-            ) : (
-              onOpenAuthModal && (
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  leftIcon={<KeyRound className="w-3.5 h-3.5 text-amber-400" />}
-                  onClick={onOpenAuthModal}
-                >
-                  Sign In
-                </Button>
-              )
-            )}
-
             {/* Launch Cycle Button */}
-            <Button
-              variant="primary"
-              size="sm"
-              leftIcon={<Plus className="w-3.5 h-3.5" />}
-              onClick={isAuthenticated ? onOpenNewRunModal : (onOpenAuthModal || onOpenNewRunModal)}
+            <button
+              type="button"
+              className="inline-flex items-center justify-center gap-2 rounded-lg bg-cyan-400 text-slate-950 font-semibold px-3 py-2 text-xs hover:bg-cyan-300 transition-colors"
+              onClick={onOpenNewRunModal}
             >
+              <Plus className="w-3.5 h-3.5" />
               Start Cycle
-            </Button>
+            </button>
           </div>
         </div>
       </div>

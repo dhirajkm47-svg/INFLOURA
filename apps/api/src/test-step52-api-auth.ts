@@ -37,7 +37,6 @@ export async function runStep52ApiAuthTests(): Promise<{
 
   const authenticator = new ApiKeyAuthenticator({
     adminKey: TEST_ADMIN_KEY,
-    operatorKey: TEST_OPERATOR_KEY,
     readOnlyKey: TEST_READONLY_KEY,
   });
 
@@ -100,24 +99,17 @@ export async function runStep52ApiAuthTests(): Promise<{
     assert.strictEqual(body.error.code, 'UNAUTHORIZED');
   });
 
-  // 4. Operator key verifies identity and grants operator permissions via /v1/auth/me
-  await test('4. Operator key verifies identity with role OPERATOR and hasOperatorAccess=true', async () => {
+  // 4. Removed operator key is rejected
+  await test('4. Operator key is rejected', async () => {
     const res = await app.inject({
       method: 'GET',
       url: '/v1/auth/me',
       headers: {
-        authorization: `Bearer ${TEST_OPERATOR_KEY}`,
+        authorization: 'Bearer test_secret_operator_key_step52',
       },
     });
 
-    assert.strictEqual(res.statusCode, 200);
-    const body = JSON.parse(res.payload);
-    assert.strictEqual(body.success, true);
-    assert.strictEqual(body.data.subject, 'human_operator');
-    assert.strictEqual(body.data.role, 'OPERATOR');
-    assert.strictEqual(body.data.hasOperatorAccess, true);
-    assert.ok(body.data.scopes.includes('approvals:write'));
-    assert.ok(body.data.scopes.includes('cycles:write'));
+    assert.strictEqual(res.statusCode, 401);
   });
 
   // 5. ReadOnly key verifies identity with role READONLY and hasOperatorAccess=false
