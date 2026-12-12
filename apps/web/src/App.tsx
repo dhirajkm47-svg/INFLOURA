@@ -1,5 +1,4 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import type { OperatorIdentity } from '@infloura/schemas';
 import type {
   ApprovalRequest,
   MarketingCycle,
@@ -10,8 +9,6 @@ import { CommandShell } from './components/layout/CommandShell.js';
 import type { NavTab, ApiHealthState } from './components/layout/Navbar.js';
 import type { SidebarNavId, SidebarNavItem } from './components/layout/CommandSidebar.js';
 import { CommandOverviewDeck } from './components/command/CommandOverviewDeck.js';
-import { HudPanel } from './components/hud/HudPanel.js';
-import { HudReveal } from './components/hud/MotionPrimitive.js';
 import { RunsPage } from './pages/RunsPage.js';
 import { ApprovalsPage } from './pages/ApprovalsPage.js';
 import { IntelligencePage } from './pages/IntelligencePage.js';
@@ -213,8 +210,6 @@ export function mapSettledOverviewResults(results: {
   };
 }
 
-const PUBLIC_DEMO_IDENTITY: OperatorIdentity = { subject: 'demo_readonly_viewer', role: 'READONLY', scopes: ['cycles:read', 'approvals:read', 'content:read', 'trends:read', 'opportunities:read', 'analytics:read', 'optimization:read', 'instaflow:read', 'health:read', 'scheduler:read', 'worker:read'], hasOperatorAccess: false };
-
 export const App: React.FC = () => {
   const [activeTab, setActiveTab] = useState<NavTab>('runs');
   const [activeSidebarId, setActiveSidebarId] = useState<SidebarNavId>('command-center');
@@ -247,7 +242,6 @@ export const App: React.FC = () => {
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(true);
   const isAuthenticatedRef = useRef<boolean>(isAuthenticated);
   isAuthenticatedRef.current = isAuthenticated;
-  const [operatorIdentity, setOperatorIdentity] = useState<OperatorIdentity | null>(PUBLIC_DEMO_IDENTITY);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -389,11 +383,9 @@ export const App: React.FC = () => {
     }
   }, [fetchOverviewData]);
 
-  const applyPublicDemoIdentity = useCallback(
-    (identity: OperatorIdentity) => {
+  const applyPublicDemoIdentity = useCallback(() => {
       const wasAuthenticated = isAuthenticatedRef.current;
       isAuthenticatedRef.current = true;
-      setOperatorIdentity(identity);
       setIsAuthenticated(true);
       if (!wasAuthenticated) {
         setIsOverviewLoading(true);
@@ -408,7 +400,7 @@ export const App: React.FC = () => {
   const verifyCurrentSession = useCallback(async () => {
     try {
       const demoIdentity = await authApi.verifyDemoReadOnlySession();
-      if (demoIdentity && isMountedRef.current) applyPublicDemoIdentity(demoIdentity);
+      if (demoIdentity && isMountedRef.current) applyPublicDemoIdentity();
     } catch {
       // Keep the public read-only shell visible even if the API is temporarily unavailable.
     }

@@ -73,7 +73,6 @@ export async function runVideoEditingV1M8Tests(): Promise<{
   const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'infloura-m8-'));
   const db = createDatabaseClient({ dbPath: ':memory:', wal: false });
   initializeSchema(db);
-
   const adminKey = 'm8_admin_key_secret_987654';
   const operatorKey = 'm8_operator_key_secret_987654';
   const readOnlyKey = 'm8_readonly_key_secret_987654';

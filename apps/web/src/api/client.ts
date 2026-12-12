@@ -186,7 +186,9 @@ async function executeRequest(
   options: RequestInit = {}
 ): Promise<{ response: Response; body: any }> {
   const normalizedPath = path.startsWith('/') ? path : `/${path}`;
-  const url = `${API_BASE_URL.replace(/\\/$/, '')}${normalizedPath}`;
+  const apiRoot = API_BASE_URL.replace(/\/$/, '');
+  const requestPath = normalizedPath.startsWith('/v1/') ? normalizedPath.slice(3) : normalizedPath;
+  const url = `${apiRoot}${requestPath}`;
 
   const requestSessionEpoch = currentSessionEpoch;
   const headers = buildAuthHeaders(options.headers as Record<string, string> | undefined);

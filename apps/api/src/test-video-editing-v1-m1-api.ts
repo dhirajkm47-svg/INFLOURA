@@ -109,8 +109,6 @@ export async function runVideoEditingV1M1ApiTests(): Promise<{
     testsPassed++;
     console.log('  [PASS] 2. Authorization service fails closed on database error');
   }
-
-  const adminKey = 'test_admin_key_v1_m1_12345';
   const operatorKey = 'test_operator_key_v1_m1_12345';
   const readOnlyKey = 'test_readonly_key_v1_m1_12345';
 

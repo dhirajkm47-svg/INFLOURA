@@ -41,13 +41,9 @@ export async function runDemoReadOnlyAuthTests(): Promise<{
 
   const context = createApplicationContext({ dbInstance });
 
-  const TEST_ADMIN_KEY = 'test_secret_admin_key_demo_suite';
-  const TEST_OPERATOR_KEY = 'test_secret_operator_key_demo_suite';
   const TEST_READONLY_KEY = 'test_secret_readonly_key_demo_suite';
 
   const authenticator = new ApiKeyAuthenticator({
-    adminKey: TEST_ADMIN_KEY,
-    operatorKey: TEST_OPERATOR_KEY,
     readOnlyKey: TEST_READONLY_KEY,
   });
 
@@ -226,30 +222,6 @@ export async function runDemoReadOnlyAuthTests(): Promise<{
       const body = JSON.parse(res.payload);
       assert.strictEqual(body.error.code, 'FORBIDDEN');
     }
-  });
-
-  await test('4. Valid OPERATOR API key retains operator role and write access when demo mode is enabled', async () => {
-    const meRes = await demoApp.inject({
-      method: 'GET',
-      url: '/v1/auth/me',
-      headers: { authorization: `Bearer ${TEST_OPERATOR_KEY}` },
-    });
-    assert.strictEqual(meRes.statusCode, 200);
-    const meBody = JSON.parse(meRes.payload);
-    assert.strictEqual(meBody.data.role, 'OPERATOR');
-    assert.strictEqual(meBody.data.hasOperatorAccess, true);
-
-    const cycleRes = await demoApp.inject({
-      method: 'POST',
-      url: '/v1/cycles',
-      headers: { authorization: `Bearer ${TEST_OPERATOR_KEY}` },
-      payload: { scope: { targetPlatforms: ['INSTAGRAM'] } },
-    });
-    assert.strictEqual(
-      cycleRes.statusCode,
-      201,
-      `Expected 201 for authenticated operator POST /v1/cycles, got ${cycleRes.statusCode}: ${cycleRes.payload}`
-    );
   });
 
   await demoApp.close();

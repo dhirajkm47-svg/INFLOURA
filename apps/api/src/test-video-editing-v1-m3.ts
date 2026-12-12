@@ -46,8 +46,6 @@ export async function runVideoEditingV1M3Tests(): Promise<{
   const projectRepo = new SqliteVideoProjectRepository(dbInstance, { clock });
   const jobRepo = new SqliteVideoEditingJobRepository(dbInstance, { clock });
   const authService = new SqliteWorkspaceAuthorizationService(membershipRepo, { nodeEnv: 'production' });
-
-  const adminKey = 'm3_admin_key_12345678';
   const operatorKey = 'm3_operator_key_12345678';
   const readOnlyKey = 'm3_readonly_key_12345678';
 

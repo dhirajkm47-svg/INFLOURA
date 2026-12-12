@@ -139,8 +139,6 @@ export async function runVideoEditingV1M43Tests(): Promise<{
       };
     },
   });
-
-  const adminKey = 'm43_admin_key_12345678';
   const operatorKey = 'm43_operator_key_12345678';
   const readOnlyKey = 'm43_readonly_key_12345678';
 

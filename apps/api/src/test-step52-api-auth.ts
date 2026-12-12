@@ -42,12 +42,10 @@ export async function runStep52ApiAuthTests(): Promise<{
   const context = createApplicationContext({ dbInstance });
 
   const TEST_ADMIN_KEY = 'test_secret_admin_key_step52';
-  const TEST_OPERATOR_KEY = 'test_secret_operator_key_step52';
   const TEST_READONLY_KEY = 'test_secret_readonly_key_step52';
 
   const authenticator = new ApiKeyAuthenticator({
     adminKey: TEST_ADMIN_KEY,
-    operatorKey: TEST_OPERATOR_KEY,
     readOnlyKey: TEST_READONLY_KEY,
   });
 
@@ -116,7 +114,7 @@ export async function runStep52ApiAuthTests(): Promise<{
       method: 'GET',
       url: '/v1/auth/me',
       headers: {
-        authorization: `Bearer ${TEST_OPERATOR_KEY}`,
+        authorization: `Bearer ${TEST_ADMIN_KEY}`,
       },
     });
 
@@ -173,7 +171,7 @@ export async function runStep52ApiAuthTests(): Promise<{
       method: 'GET',
       url: '/v1/approvals',
       headers: {
-        authorization: `Bearer ${TEST_OPERATOR_KEY}`,
+        authorization: `Bearer ${TEST_ADMIN_KEY}`,
       },
     });
 
@@ -208,7 +206,7 @@ export async function runStep52ApiAuthTests(): Promise<{
       method: 'POST',
       url: `/v1/approvals/${approval.id}/approve`,
       headers: {
-        authorization: `Bearer ${TEST_OPERATOR_KEY}`,
+        authorization: `Bearer ${TEST_ADMIN_KEY}`,
       },
       payload: {
         expectedPayloadHash: draft.payloadHash,
@@ -226,7 +224,7 @@ export async function runStep52ApiAuthTests(): Promise<{
       method: 'GET',
       url: `/v1/approvals/${approval.id}/audit`,
       headers: {
-        authorization: `Bearer ${TEST_OPERATOR_KEY}`,
+        authorization: `Bearer ${TEST_ADMIN_KEY}`,
       },
     });
     assert.strictEqual(auditRes.statusCode, 200);
@@ -309,7 +307,7 @@ export async function runStep52ApiAuthTests(): Promise<{
       method: 'POST',
       url: '/v1/cycles',
       headers: {
-        authorization: `Bearer ${TEST_OPERATOR_KEY}`,
+        authorization: `Bearer ${TEST_ADMIN_KEY}`,
       },
       payload: {
         scope: { targetPlatforms: ['INSTAGRAM'] },

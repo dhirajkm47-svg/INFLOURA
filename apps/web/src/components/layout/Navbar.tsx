@@ -137,7 +137,6 @@ export const Navbar: React.FC<NavbarProps> = ({
     SIDEBAR_NAV_ITEMS.find((item) => item.targetTab === activeTab)?.id ??
     'command-center';
 
-  const avatarInitials = 'PA';
 
   const closeDrawer = useCallback(() => {
     setMobileMenuOpen(false);

@@ -89,7 +89,6 @@ export async function runVideoEditingV1M9Tests(): Promise<{
   const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'infloura-m9-'));
   const db = createDatabaseClient({ dbPath: ':memory:', wal: false });
   initializeSchema(db);
-
   const adminKey = 'm9_admin_key_secret_987654';
   const operatorKey = 'm9_operator_key_secret_987654';
   const readOnlyKey = 'm9_readonly_key_secret_987654';

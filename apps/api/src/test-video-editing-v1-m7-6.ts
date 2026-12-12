@@ -87,7 +87,6 @@ export async function runVideoEditingV1M76Tests(): Promise<{
   const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'infloura-m76-'));
   const db = createDatabaseClient({ dbPath: ':memory:', wal: false });
   initializeSchema(db);
-
   const adminKey = 'm76_admin_key_secret_987654';
   const operatorKey = 'm76_operator_key_secret_987654';
   const readOnlyKey = 'm76_readonly_key_secret_987654';

@@ -72,8 +72,6 @@ export async function runVideoEditingV1M67Tests(): Promise<{
     INFLOURA_MANAGED_MEDIA_DIR: tmpRoot,
   });
   const mediaRuntime = await createMediaRuntimeServices({ config, dbInstance: db });
-
-  const adminKey = 'm67_admin_key_12345678';
   const operatorKey = 'm67_operator_key_12345678';
   const readOnlyKey = 'm67_readonly_key_12345678';
 

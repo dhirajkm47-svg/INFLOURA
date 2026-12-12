@@ -8,7 +8,6 @@ import {
   registerDesktopBreakpointListener,
   resolveApiHealthPresentation,
 } from './components/layout/Navbar.js';
-import { canDismissOperatorAuthModal } from './components/auth/OperatorAuthModal.js';
 import {
   deriveSystemTelemetrySummary,
   STATIC_ARCHITECTURE_SUBSYSTEMS,
@@ -152,14 +151,6 @@ export async function runWebHudFoundationTests(): Promise<{
   // 6. Static architecture inventory remains strictly metadata-only
   test('6. STATIC_ARCHITECTURE_SUBSYSTEMS contains all 8 documented subsystems', () => {
     assert.strictEqual(STATIC_ARCHITECTURE_SUBSYSTEMS.length, 8);
-  });
-
-  // 7. Authentication modal dismissal matrix across all (canDismiss, isLoading) combinations
-  test('7. canDismissOperatorAuthModal enforces locked/in-flight non-dismissibility', () => {
-    assert.strictEqual(canDismissOperatorAuthModal(false, false), false);
-    assert.strictEqual(canDismissOperatorAuthModal(false, true), false);
-    assert.strictEqual(canDismissOperatorAuthModal(true, true), false);
-    assert.strictEqual(canDismissOperatorAuthModal(true, false), true);
   });
 
   // 8. Responsive mobile drawer breakpoint listener triggers strictly on >=768px and cleans up

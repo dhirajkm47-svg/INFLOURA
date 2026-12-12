@@ -162,8 +162,6 @@ export async function runVideoEditingV1M11ApiTests(): Promise<{
       });
       assert.equal(rt.storageProvider, 'r2');
       assert.ok(rt.store instanceof R2MediaObjectStore);
-
-      const adminKey = 'm11_admin_secret_key_12345';
       const opKey = 'm11_op_secret_key_123456';
       const roKey = 'm11_ro_secret_key_123456';
       const membershipRepo = new SqliteWorkspaceMembershipRepository(db);

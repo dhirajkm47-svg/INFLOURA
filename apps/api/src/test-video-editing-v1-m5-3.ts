@@ -73,8 +73,6 @@ export async function runVideoEditingV1M53Tests(): Promise<{
   const mediaRuntime = await createMediaRuntimeServices({ config, dbInstance: db });
   assert.equal(mediaRuntime.limitsProfile, 'render_free');
   assert.equal(mediaRuntime.limits.maxVideoBytes, RENDER_FREE_STAGING_VALIDATION_LIMITS.maxVideoBytes);
-
-  const adminKey = 'm53_admin_key_12345678';
   const operatorKey = 'm53_operator_key_12345678';
   const readOnlyKey = 'm53_readonly_key_12345678';
 

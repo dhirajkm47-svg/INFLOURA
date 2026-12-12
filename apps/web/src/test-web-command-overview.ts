@@ -780,7 +780,6 @@ export async function runWebCommandOverviewTests(): Promise<{
         onSelectTab: () => {},
         pendingApprovalsCount: 2,
         apiHealthState: 'online',
-        isAuthenticated: true,
         onOpenNewRunModal: () => {},
         children: React.createElement(CommandOverviewDeck, {
           cycles: [],
@@ -818,10 +817,7 @@ export async function runWebCommandOverviewTests(): Promise<{
         onSelectTab: () => {},
         pendingApprovalsCount: 0,
         apiHealthState: 'online',
-        isAuthenticated: true,
         isReadOnly: true,
-        operatorRole: 'READONLY',
-        onOpenAuthModal: () => {},
         onOpenNewRunModal: () => {},
         children: React.createElement(CommandOverviewDeck, {
           cycles: [],
@@ -835,7 +831,7 @@ export async function runWebCommandOverviewTests(): Promise<{
     );
     assert.ok(demoHtml.includes('READONLY DEMO'));
     assert.ok(demoHtml.includes('READ-ONLY'));
-    assert.ok(demoHtml.includes('Operator Sign In'));
+    assert.ok(!demoHtml.includes('Operator Sign In'));
     assert.ok(demoHtml.includes('Disabled in Read-Only Demo Mode'));
   });
 
@@ -863,7 +859,6 @@ export async function runWebCommandOverviewTests(): Promise<{
         onSelectTab: () => {},
         pendingApprovalsCount: 0,
         apiHealthState: 'online',
-        isAuthenticated: true,
         onOpenNewRunModal: () => {},
         children: React.createElement(CommandOverviewDeck, {
           cycles: [],

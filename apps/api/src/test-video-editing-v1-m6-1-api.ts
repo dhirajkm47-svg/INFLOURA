@@ -36,8 +36,6 @@ export async function runVideoEditingV1M61ApiTests(): Promise<{
 
   const config = loadConfig({ NODE_ENV: 'test', LOG_LEVEL: 'silent' });
   const mediaRuntime = await createMediaRuntimeServices({ config, dbInstance: db });
-
-  const adminKey = 'm61_admin_key_12345678';
   const operatorKey = 'm61_operator_key_12345678';
   const readOnlyKey = 'm61_readonly_key_12345678';
 
