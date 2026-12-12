@@ -56,7 +56,7 @@ export const ApprovalsPage: React.FC<ApprovalsPageProps> = ({ isReadOnly = false
 
   const handleOpenApproveModal = (request: ApprovalRequest) => {
     if (isReadOnly) {
-      setError('Read-Only Demo Mode: operator authentication required for HITL approvals.');
+      setError('Public read-only demo: approval decisions are disabled.');
       return;
     }
     setSelectedRequest(request);
@@ -66,7 +66,7 @@ export const ApprovalsPage: React.FC<ApprovalsPageProps> = ({ isReadOnly = false
 
   const handleOpenRejectModal = (request: ApprovalRequest) => {
     if (isReadOnly) {
-      setError('Read-Only Demo Mode: operator authentication required for HITL rejections.');
+      setError('Public read-only demo: rejection decisions are disabled.');
       return;
     }
     setSelectedRequest(request);

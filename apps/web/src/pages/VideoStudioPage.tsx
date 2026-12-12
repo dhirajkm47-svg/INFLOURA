@@ -149,7 +149,7 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({ isReadOnly = f
   const handleCreateProject = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isReadOnly) {
-      setErrorMsg('Read-Only Demo Mode: operator authentication required to create video projects.');
+      setErrorMsg('Public read-only demo: video project creation is disabled.');
       return;
     }
     if (!newTitle.trim()) return;
@@ -200,7 +200,7 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({ isReadOnly = f
             size="sm"
             variant="outline"
             disabled={isReadOnly}
-            title={isReadOnly ? 'Operator authentication required to sync workspace media' : undefined}
+            title={isReadOnly ? 'Workspace media sync is disabled in the public read-only demo' : undefined}
             leftIcon={<RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin text-cyan-400' : ''}`} />}
             onClick={refreshAll}
           >
@@ -213,7 +213,7 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({ isReadOnly = f
         <StatusStateBanner
           variant="info"
           title="Read-Only Demo Access Active"
-          message="Workspace Video Studio projects, media asset uploads, EDL editing, and render triggers require an authenticated Operator API key with workspace membership."
+          message="Video Studio editing, media uploads, and render triggers are disabled in the public read-only demo."
         />
       )}
 
@@ -288,7 +288,7 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({ isReadOnly = f
             value={newTitle}
             disabled={isReadOnly}
             onChange={(e) => setNewTitle(e.target.value)}
-            placeholder={isReadOnly ? 'Sign in as Operator to create...' : 'New video project title...'}
+            placeholder={isReadOnly ? 'Project creation is disabled in the public demo...' : 'New video project title...'}
             aria-label="New video project title"
             className="bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 text-slate-200 flex-1 min-w-[160px] sm:w-52 disabled:opacity-50 disabled:cursor-not-allowed"
           />
@@ -297,7 +297,7 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({ isReadOnly = f
             size="sm"
             variant="primary"
             disabled={isReadOnly}
-            title={isReadOnly ? 'Operator authentication required to create projects' : undefined}
+            title={isReadOnly ? 'Project creation is disabled in the public read-only demo' : undefined}
             leftIcon={<Plus className="w-3.5 h-3.5" />}
           >
             Create Project
@@ -340,7 +340,7 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({ isReadOnly = f
       {subTab === 'media' && (
         isReadOnly ? (
           <div className="jarvis-hud-panel rounded-xl p-8 text-center text-slate-400">
-            Workspace Media Library &amp; Quotas require Operator sign-in in Read-Only Demo Mode.
+            Workspace Media Library and quotas are unavailable in the public read-only demo.
           </div>
         ) : (
           <MediaLibraryPanel

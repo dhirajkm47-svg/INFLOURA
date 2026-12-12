@@ -60,7 +60,7 @@ export const OptimizationPage: React.FC<OptimizationPageProps> = ({ isReadOnly =
 
   const handleApproveProposal = async (proposalId: string) => {
     if (isReadOnly) {
-      setError('Read-Only Demo Mode: operator authentication required to authorize policy proposals.');
+      setError('Public read-only demo: authorizing policy proposals is disabled.');
       return;
     }
     setActionLoadingId(proposalId);
@@ -76,7 +76,7 @@ export const OptimizationPage: React.FC<OptimizationPageProps> = ({ isReadOnly =
 
   const handleRejectProposal = async (proposalId: string) => {
     if (isReadOnly) {
-      setError('Read-Only Demo Mode: operator authentication required to reject policy proposals.');
+      setError('Public read-only demo: rejecting policy proposals is disabled.');
       return;
     }
     const feedback = prompt('Please provide feedback/reason for rejecting this policy proposal:');

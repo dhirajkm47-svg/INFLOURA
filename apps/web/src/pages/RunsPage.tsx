@@ -114,7 +114,7 @@ export const RunsPage: React.FC<RunsPageProps> = ({
   // Handlers
   const handleLaunchCycle = async (payload: any) => {
     if (isReadOnly) {
-      setError('Read-Only Demo Mode: operator API key required to launch marketing cycles.');
+      setError('Public read-only demo: launching marketing cycles is disabled.');
       return;
     }
     const newCycle = await cyclesApi.createCycle(payload);
@@ -124,7 +124,7 @@ export const RunsPage: React.FC<RunsPageProps> = ({
 
   const handlePauseCycle = async (cycleId: string) => {
     if (isReadOnly) {
-      setError('Read-Only Demo Mode: operator API key required to pause marketing cycles.');
+      setError('Public read-only demo: pausing marketing cycles is disabled.');
       return;
     }
     await cyclesApi.pauseCycle(cycleId, 'Operator paused via console');
@@ -134,7 +134,7 @@ export const RunsPage: React.FC<RunsPageProps> = ({
 
   const handleResumeCycle = async (cycleId: string) => {
     if (isReadOnly) {
-      setError('Read-Only Demo Mode: operator API key required to resume marketing cycles.');
+      setError('Public read-only demo: resuming marketing cycles is disabled.');
       return;
     }
     await cyclesApi.resumeCycle(cycleId, 'Operator resumed via console');
@@ -144,7 +144,7 @@ export const RunsPage: React.FC<RunsPageProps> = ({
 
   const handleCancelCycle = async (cycleId: string) => {
     if (isReadOnly) {
-      setError('Read-Only Demo Mode: operator API key required to cancel marketing cycles.');
+      setError('Public read-only demo: cancelling marketing cycles is disabled.');
       return;
     }
     if (!confirm('Are you sure you want to cancel this marketing cycle?')) return;

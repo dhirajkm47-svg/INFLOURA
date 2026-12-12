@@ -202,7 +202,7 @@ export const RenderOutputAndEvaluationPanel: React.FC<RenderOutputAndEvaluationP
           <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
             {jobs.length === 0 ? (
               <div className="text-slate-500 py-4 text-center border border-slate-800 rounded">
-                No render jobs enqueued (explicit operator authorization required).
+                No render jobs enqueued (rendering is disabled in public demo mode).
               </div>
             ) : (
               jobs.map((job) => (
