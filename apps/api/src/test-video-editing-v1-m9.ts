@@ -130,7 +130,7 @@ export async function runVideoEditingV1M9Tests(): Promise<{
         pathLookupFn: async () => null,
       }),
     },
-    authenticator: new ApiKeyAuthenticator({ adminKey, operatorKey, readOnlyKey }),
+    authenticator: new ApiKeyAuthenticator({ adminKey: operatorKey, readOnlyKey }),
     workspaceAuthService: new SqliteWorkspaceAuthorizationService(membershipRepo, { nodeEnv: 'production' }),
   });
   await app.ready();
