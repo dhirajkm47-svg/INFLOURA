@@ -31,6 +31,8 @@ services:
         generateValue: true
       - key: INFLOURA_MEDIA_TICKET_SECRET
         generateValue: true
+      - key: INFLOURA_CREDENTIAL_VAULT_KEY
+        generateValue: true
       - key: INFLOURA_CORS_ALLOWED_ORIGINS
         value: https://infloura-staging.onrender.com,https://infloura.vercel.app
       - key: INFLOURA_DEMO_READONLY_ACCESS_ENABLED
