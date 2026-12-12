@@ -165,10 +165,11 @@ async function executeRequest(
 ): Promise<{ response: Response; body: any }> {
   const normalizedPath = path.startsWith('/') ? path : `/${path}`;
   const apiRoot = API_BASE_URL.replace(/\/$/, '');
-  const requestPath = normalizedPath === '/health' || normalizedPath.startsWith('/health/')
+  const isHealthPath = normalizedPath === '/health' || normalizedPath.startsWith('/health/');
+  const requestPath = isHealthPath
     ? normalizedPath
-    : `${apiRoot}${normalizedPath}`;
-  const url = `${apiRoot === '/v1' && requestPath.startsWith('/health') ? '' : apiRoot}${requestPath}`;
+    : `${apiRoot}${normalizedPath.startsWith('/v1/') ? normalizedPath.slice(3) : normalizedPath}`;
+  const url = `${isHealthPath && apiRoot === '/v1' ? '' : apiRoot}${requestPath}`;
 
   const headers = buildAuthHeaders(options.headers as Record<string, string> | undefined);
 
