@@ -179,7 +179,10 @@ export function buildAuthHeaders(
   return headers;
 }
 
-const API_BASE_URL = (typeof import.meta !== 'undefined' && import.meta.env?.VITE_API_BASE_URL) || '/v1';
+const configuredApiBase =
+  (typeof import.meta !== 'undefined' && import.meta.env?.VITE_API_BASE_URL) || '/v1';
+const trimmedApiBase = configuredApiBase.replace(/\/$/, '');
+export const API_BASE_URL = trimmedApiBase.endsWith('/v1') ? trimmedApiBase : `${trimmedApiBase}/v1`;
 
 async function executeRequest(
   path: string,

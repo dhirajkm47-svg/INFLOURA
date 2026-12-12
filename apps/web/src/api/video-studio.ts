@@ -1,6 +1,4 @@
-import { buildAuthHeaders, request, ApiClientError } from './client.js';
-
-const API_BASE_URL = (typeof import.meta !== 'undefined' && import.meta.env?.VITE_API_BASE_URL) || '/v1';
+import { API_BASE_URL, buildAuthHeaders, request, ApiClientError } from './client.js';
 
 export type AiVideoProviderKind = 'SCENE_PLANNER' | 'VISION' | 'STT';
 
