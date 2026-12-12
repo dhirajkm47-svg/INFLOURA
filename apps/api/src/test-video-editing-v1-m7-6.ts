@@ -113,7 +113,7 @@ export async function runVideoEditingV1M76Tests(): Promise<{
     dbInstance: db,
     autoInitSchema: false,
     mediaRuntime,
-    authenticator: new ApiKeyAuthenticator({ adminKey, operatorKey, readOnlyKey }),
+    authenticator: new ApiKeyAuthenticator({ adminKey: operatorKey, readOnlyKey }),
     workspaceAuthService: new SqliteWorkspaceAuthorizationService(membershipRepo, { nodeEnv: 'production' }),
   });
   await app.ready();

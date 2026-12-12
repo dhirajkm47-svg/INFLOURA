@@ -170,7 +170,7 @@ export async function runVideoEditingV1M43Tests(): Promise<{
     autoInitSchema: false,
     managedMediaDir: tmpRoot,
     corsOrigins: ['https://app.infloura.test'],
-    authenticator: new ApiKeyAuthenticator({ adminKey, operatorKey, readOnlyKey }),
+    authenticator: new ApiKeyAuthenticator({ adminKey: operatorKey, readOnlyKey }),
     workspaceAuthService: authService,
     videoProjectOptions: {
       videoProjectRepo: projectRepo,

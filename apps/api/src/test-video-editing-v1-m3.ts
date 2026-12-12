@@ -55,7 +55,7 @@ export async function runVideoEditingV1M3Tests(): Promise<{
     config: loadConfig({ NODE_ENV: 'test', LOG_LEVEL: 'silent' }),
     dbInstance,
     autoInitSchema: false,
-    authenticator: new ApiKeyAuthenticator({ adminKey, operatorKey, readOnlyKey }),
+    authenticator: new ApiKeyAuthenticator({ adminKey: operatorKey, readOnlyKey }),
     workspaceAuthService: authService,
     videoProjectOptions: {
       videoProjectRepo: projectRepo,
