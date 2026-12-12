@@ -11,7 +11,7 @@ import {
   buildVaultTokenAad,
   buildRevocationJobTokenAad,
   zeroBuffer,
-  InvalidOAuthStateError,
+  OAuthVaultInvalidStateError,
   MissingOrInvalidTransactionCookieError,
   OAuthSecurityBreachError,
   OAuthProviderNormalizedError,
@@ -35,6 +35,7 @@ export interface OAuthRoutesOptions {
   credentialRepo?: IOAuthCredentialRepository | undefined;
   revocationJobRepo?: IOAuthRevocationJobRepository | undefined;
   vaultCipher?: VaultCipher | undefined;
+  allowStep5dPlatformOverlap?: boolean | undefined;
 }
 
 function parseCookies(cookieHeader: string | undefined): Record<string, string> {
@@ -90,6 +91,18 @@ export const oauthRoutes = (options: OAuthRoutesOptions): FastifyPluginAsync => 
             error: {
               code: 'UNSUPPORTED_OAUTH_PLATFORM',
               message: `OAuth platform "${params.platform}" is not supported.`,
+            },
+          });
+        }
+        if (
+          (platform === 'YOUTUBE' || platform === 'LINKEDIN') &&
+          options.allowStep5dPlatformOverlap !== true
+        ) {
+          return reply.status(409).send({
+            success: false,
+            error: {
+              code: 'PLATFORM_OWNED_BY_SOCIAL_VAULT',
+              message: `OAuth platform "${platform}" is managed by /v1/social/*; duplicate M18B vault onboarding is disabled.`,
             },
           });
         }
@@ -171,6 +184,18 @@ export const oauthRoutes = (options: OAuthRoutesOptions): FastifyPluginAsync => 
             },
           });
         }
+        if (
+          (platform === 'YOUTUBE' || platform === 'LINKEDIN') &&
+          options.allowStep5dPlatformOverlap !== true
+        ) {
+          return reply.status(409).send({
+            success: false,
+            error: {
+              code: 'PLATFORM_OWNED_BY_SOCIAL_VAULT',
+              message: `OAuth platform "${platform}" is managed by /v1/social/*; duplicate M18B vault onboarding is disabled.`,
+            },
+          });
+        }
 
         const query = request.query as Record<string, unknown>;
         let flowCookieSuffix: string | null = null;
@@ -225,7 +250,7 @@ export const oauthRoutes = (options: OAuthRoutesOptions): FastifyPluginAsync => 
             );
           }
 
-          if (err instanceof InvalidOAuthStateError) {
+          if (err instanceof OAuthVaultInvalidStateError) {
             return reply.status(400).send({
               success: false,
               error: {
@@ -307,6 +332,18 @@ export const oauthRoutes = (options: OAuthRoutesOptions): FastifyPluginAsync => 
             error: {
               code: 'UNSUPPORTED_OAUTH_PLATFORM',
               message: `OAuth platform "${params.platform}" is not supported.`,
+            },
+          });
+        }
+        if (
+          (platform === 'YOUTUBE' || platform === 'LINKEDIN') &&
+          options.allowStep5dPlatformOverlap !== true
+        ) {
+          return reply.status(409).send({
+            success: false,
+            error: {
+              code: 'PLATFORM_OWNED_BY_SOCIAL_VAULT',
+              message: `OAuth platform "${platform}" is managed by /v1/social/*; duplicate M18B vault onboarding is disabled.`,
             },
           });
         }

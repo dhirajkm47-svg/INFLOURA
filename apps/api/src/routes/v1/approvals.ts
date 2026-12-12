@@ -50,6 +50,59 @@ export interface ApprovalRoutesOptions {
   workspaceAuthService?: IWorkspaceAuthorizationService | undefined;
 }
 
+function recomputeCanonicalHashFromPayload(
+  draftId: string,
+  payload: Record<string, unknown>
+): string {
+  const version = typeof payload['version'] === 'number' ? payload['version'] : 1;
+  return computeCanonicalApprovalHash({
+    contentId: (typeof payload['contentId'] === 'string' && payload['contentId']) || draftId,
+    version,
+    title: typeof payload['title'] === 'string' ? payload['title'] : '',
+    hookText: typeof payload['hookText'] === 'string' ? payload['hookText'] : '',
+    primaryBody: typeof payload['primaryBody'] === 'string' ? payload['primaryBody'] : '',
+    caption: typeof payload['caption'] === 'string' ? payload['caption'] : '',
+    callToActionText:
+      typeof payload['callToActionText'] === 'string' ? payload['callToActionText'] : '',
+    keywordTrigger:
+      typeof payload['keywordTrigger'] === 'string' && payload['keywordTrigger'].length > 0
+        ? payload['keywordTrigger']
+        : undefined,
+    structuredContent: payload['structuredContent'],
+  });
+}
+
+async function expireRequestWithAudit(
+  repos: ApiRepositories,
+  existing: { id: string; payloadHash: string },
+  attemptedDecision: 'APPROVED' | 'REJECTED' | 'REVISION_REQUESTED',
+  reviewerSubject: string
+): Promise<void> {
+  await repos.approvals.executeTransaction(async (txRepo: IApprovalRepository) => {
+    const expired = await txRepo.compareAndSetStatus(
+      existing.id,
+      'PENDING',
+      existing.payloadHash,
+      'EXPIRED'
+    );
+    if (!expired) {
+      return;
+    }
+    await txRepo.appendAuditEntry({
+      approvalId: existing.id,
+      previousStatus: 'PENDING',
+      newStatus: 'EXPIRED',
+      actor: 'SYSTEM',
+      metadata: {
+        reason: 'Approval request expired before decision was made',
+        attemptedDecision,
+        reviewerId: reviewerSubject,
+        decidedAt: new Date().toISOString(),
+      },
+    });
+  });
+}
+
 export const approvalRoutes = (
   contextOrRepos: ApplicationContext | ApiRepositories,
   authenticator: IAuthenticator,
@@ -377,7 +430,7 @@ export const approvalRoutes = (
         }
 
         if (existing.expiresAt && new Date(existing.expiresAt).getTime() < Date.now()) {
-          await repos.approvals.updateStatus(existing.id, 'EXPIRED');
+          await expireRequestWithAudit(repos, existing, 'APPROVED', identity.subject);
           return reply.status(400).send({
             success: false,
             error: {
@@ -399,18 +452,35 @@ export const approvalRoutes = (
           });
         }
 
-        if (linkedDraft) {
-          if (linkedDraft.payloadHash && linkedDraft.payloadHash !== existing.payloadHash) {
-            return reply.status(409).send({
+        if (linkedDraft && linkedDraft.payloadHash && linkedDraft.payloadHash !== existing.payloadHash) {
+          return reply.status(409).send({
+            success: false,
+            error: {
+              code: 'STALE_PAYLOAD_HASH',
+              message: 'Approval payloadHash is stale relative to the persisted content draft.',
+            },
+            timestamp: new Date().toISOString(),
+          });
+        }
+
+        if (existing.payload?.['primaryBody'] !== undefined || existing.payload?.['contentId'] !== undefined) {
+          const recomputedApproveHash = recomputeCanonicalHashFromPayload(
+            existing.draftId,
+            (existing.payload || {}) as Record<string, unknown>
+          );
+          if (recomputedApproveHash !== existing.payloadHash) {
+            return reply.status(400).send({
               success: false,
               error: {
-                code: 'STALE_PAYLOAD_HASH',
-                message: 'Approval payloadHash is stale relative to the persisted content draft.',
+                code: 'HASH_MISMATCH',
+                message: 'Stored approval payload failed cryptographic tamper verification against payloadHash',
               },
               timestamp: new Date().toISOString(),
             });
           }
+        }
 
+        if (linkedDraft) {
           const hasCanonicalPayload =
             !linkedDraft.mediaAsset &&
             /^[0-9a-f]{64}$/i.test(existing.payloadHash) &&
@@ -510,6 +580,8 @@ export const approvalRoutes = (
 
           if (linkedDraft) {
             await repos.drafts.updateStatus(linkedDraft.id, 'APPROVED');
+          } else if (repos.drafts && typeof repos.drafts.updateStatus === 'function') {
+            await repos.drafts.updateStatus(existing.draftId, 'APPROVED');
           }
 
           return res;
@@ -589,6 +661,23 @@ export const approvalRoutes = (
               continue;
             }
 
+            if (pendingCount === 0 && approvedCount === total && allApprovals.length === total) {
+              if (repos.cycles.getStageByType && repos.cycles.maintenanceUpdateStageUnfenced) {
+                const humanStage = await repos.cycles.getStageByType(c.id, 'HUMAN_APPROVAL');
+                if (humanStage && humanStage.status !== 'COMPLETED') {
+                  await repos.cycles.maintenanceUpdateStageUnfenced(humanStage.id, {
+                    status: 'COMPLETED',
+                    completedAt: now,
+                    outputReferences: {
+                      ...(humanStage.outputReferences || {}),
+                      approvalRequestIds: c.approvalRequestIds,
+                      approvedBy: identity.subject,
+                    },
+                  });
+                }
+              }
+            }
+
             if (pendingCount > 0 || approvedCount < total || allApprovals.length < total) {
               continue;
             }
@@ -603,9 +692,22 @@ export const approvalRoutes = (
                     'RUNNING',
                     { currentStage: 'HUMAN_APPROVAL' }
                   )
-                : await repos.cycles.updateCycleState(c.id, 'RUNNING', {
+                : repos.cycles.maintenanceUpdateCycleStateUnfenced
+                ? await repos.cycles.maintenanceUpdateCycleStateUnfenced(c.id, 'RUNNING', {
                     currentStage: 'HUMAN_APPROVAL',
-                  });
+                  })
+                : await repos.cycles.updateCycleState(
+                    c.id,
+                    'RUNNING',
+                    { currentStage: 'HUMAN_APPROVAL' },
+                    {
+                      expectedPriorState: 'WAITING_FOR_APPROVAL',
+                      instanceId: 'api_approvals_route',
+                      processEpoch: 1,
+                      expectedLockEpoch: 1,
+                      daemonRole: 'API_SERVER',
+                    }
+                  );
 
               if (claimed) {
                 await repos.cycles.recordEvent({
@@ -637,9 +739,22 @@ export const approvalRoutes = (
                     'RUNNING',
                     { currentStage: 'EXECUTION' }
                   )
-                : await repos.cycles.updateCycleState(c.id, 'RUNNING', {
+                : repos.cycles.maintenanceUpdateCycleStateUnfenced
+                ? await repos.cycles.maintenanceUpdateCycleStateUnfenced(c.id, 'RUNNING', {
                     currentStage: 'EXECUTION',
-                  });
+                  })
+                : await repos.cycles.updateCycleState(
+                    c.id,
+                    'RUNNING',
+                    { currentStage: 'EXECUTION' },
+                    {
+                      expectedPriorState: 'WAITING_FOR_APPROVAL',
+                      instanceId: 'api_approvals_route',
+                      processEpoch: 1,
+                      expectedLockEpoch: 1,
+                      daemonRole: 'API_SERVER',
+                    }
+                  );
 
               if (claimed) {
                 await repos.cycles.recordEvent({
@@ -745,6 +860,18 @@ export const approvalRoutes = (
           });
         }
 
+        if (existing.expiresAt && new Date(existing.expiresAt).getTime() < Date.now()) {
+          await expireRequestWithAudit(repos, existing, 'REJECTED', identity.subject);
+          return reply.status(400).send({
+            success: false,
+            error: {
+              code: 'EXPIRED',
+              message: 'Approval request has expired and cannot be rejected',
+            },
+            timestamp: new Date().toISOString(),
+          });
+        }
+
         if (request.body.expectedPayloadHash !== existing.payloadHash) {
           return reply.status(400).send({
             success: false,
@@ -765,6 +892,22 @@ export const approvalRoutes = (
             },
             timestamp: new Date().toISOString(),
           });
+        }
+        if (existing.payload?.['primaryBody'] !== undefined || existing.payload?.['contentId'] !== undefined) {
+          const recomputedRejectHash = recomputeCanonicalHashFromPayload(
+            existing.draftId,
+            (existing.payload || {}) as Record<string, unknown>
+          );
+          if (recomputedRejectHash !== existing.payloadHash) {
+            return reply.status(400).send({
+              success: false,
+              error: {
+                code: 'HASH_MISMATCH',
+                message: 'Stored approval payload failed cryptographic tamper verification against payloadHash',
+              },
+              timestamp: new Date().toISOString(),
+            });
+          }
         }
 
         const now = new Date().toISOString();
@@ -798,6 +941,8 @@ export const approvalRoutes = (
 
           if (linkedDraft) {
             await repos.drafts.updateStatus(linkedDraft.id, 'REJECTED');
+          } else if (repos.drafts && typeof repos.drafts.updateStatus === 'function') {
+            await repos.drafts.updateStatus(existing.draftId, 'REJECTED');
           }
 
           return res;
@@ -857,9 +1002,22 @@ export const approvalRoutes = (
                     'PAUSED',
                     { pausedAt: now }
                   )
-                : await repos.cycles.updateCycleState(c.id, 'PAUSED', {
+                : repos.cycles.maintenanceUpdateCycleStateUnfenced
+                ? await repos.cycles.maintenanceUpdateCycleStateUnfenced(c.id, 'PAUSED', {
                     pausedAt: now,
-                  });
+                  })
+                : await repos.cycles.updateCycleState(
+                    c.id,
+                    'PAUSED',
+                    { pausedAt: now },
+                    {
+                      expectedPriorState: 'WAITING_FOR_APPROVAL',
+                      instanceId: 'api_approvals_route',
+                      processEpoch: 1,
+                      expectedLockEpoch: 1,
+                      daemonRole: 'API_SERVER',
+                    }
+                  );
 
               if (paused) {
                 await repos.cycles.recordEvent({
@@ -958,6 +1116,18 @@ export const approvalRoutes = (
           });
         }
 
+        if (existing.expiresAt && new Date(existing.expiresAt).getTime() < Date.now()) {
+          await expireRequestWithAudit(repos, existing, 'REVISION_REQUESTED', identity.subject);
+          return reply.status(400).send({
+            success: false,
+            error: {
+              code: 'EXPIRED',
+              message: 'Approval request has expired and cannot request revision',
+            },
+            timestamp: new Date().toISOString(),
+          });
+        }
+
         if (request.body.expectedPayloadHash !== existing.payloadHash) {
           return reply.status(400).send({
             success: false,
@@ -978,6 +1148,22 @@ export const approvalRoutes = (
             },
             timestamp: new Date().toISOString(),
           });
+        }
+        if (existing.payload?.['primaryBody'] !== undefined || existing.payload?.['contentId'] !== undefined) {
+          const recomputedRevisionHash = recomputeCanonicalHashFromPayload(
+            existing.draftId,
+            (existing.payload || {}) as Record<string, unknown>
+          );
+          if (recomputedRevisionHash !== existing.payloadHash) {
+            return reply.status(400).send({
+              success: false,
+              error: {
+                code: 'HASH_MISMATCH',
+                message: 'Stored approval payload failed cryptographic tamper verification against payloadHash',
+              },
+              timestamp: new Date().toISOString(),
+            });
+          }
         }
 
         const now = new Date().toISOString();
@@ -1008,6 +1194,10 @@ export const approvalRoutes = (
               decidedAt: now,
             },
           });
+
+          if (repos.drafts && typeof repos.drafts.updateStatus === 'function') {
+            await repos.drafts.updateStatus(existing.draftId, 'DRAFT');
+          }
 
           return res;
         });

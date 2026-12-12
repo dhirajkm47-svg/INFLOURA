@@ -51,6 +51,42 @@ export function requireAuth(authenticator: IAuthenticator, requiredScopes?: ApiS
     // Attach verified identity to request context
     request.identity = identity;
 
+    // Defense-in-depth: demo read-only mode strictly forbids non-GET/HEAD requests
+    // unless the route exclusively requires explicit ':read' scopes (e.g. ephemeral playback ticket).
+    const method = request.method.toUpperCase();
+    if (
+      identity.authMethod === 'demo_readonly' &&
+      method !== 'GET' &&
+      method !== 'HEAD' &&
+      method !== 'OPTIONS'
+    ) {
+      const onlyReadScopes =
+        Boolean(requiredScopes && requiredScopes.length > 0) &&
+        requiredScopes!.every((scope) => scope.endsWith(':read'));
+      if (!onlyReadScopes) {
+        request.log.warn(
+          {
+            correlationId: request.correlationId,
+            subject: identity.subject,
+            authMethod: identity.authMethod,
+            method,
+            url: request.url,
+            securityEvent: 'AUTHZ_DENIED',
+          },
+          'Demo read-only access forbids state-mutating operations'
+        );
+
+        return reply.status(403).send({
+          success: false,
+          error: {
+            code: 'FORBIDDEN',
+            message: 'Demo access is strictly read-only. Operator authentication is required to perform mutations.',
+          },
+          timestamp,
+        });
+      }
+    }
+
     // 2. Authorize Required Scopes
     if (requiredScopes && requiredScopes.length > 0) {
       const isAuthorized = hasAllScopes(identity, requiredScopes);

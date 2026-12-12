@@ -15,6 +15,7 @@ import type { MeasurementProvenance } from '@infloura/schemas';
 import type { ToolAvailabilityStatus } from '../types/index.js';
 import type { FailureScenarioResult } from './types.js';
 import { computeCanonicalApprovalHash } from '../approval/hasher.js';
+import { DatabaseProcessLeaseManager } from '../execution/process-lease.js';
 
 export class FailureInjectionEvaluator {
   /**
@@ -40,7 +41,23 @@ export class FailureInjectionEvaluator {
   private createEnv(): { dbInstance: DatabaseInstance; context: ApplicationContext } {
     const dbInstance = createDatabaseClient({ dbPath: ':memory:', wal: false });
     initializeSchema(dbInstance);
-    const context = createApplicationContext({ dbInstance });
+    const leaseManager = new DatabaseProcessLeaseManager(dbInstance.sqlite, {
+      role: 'EXECUTION_WORKER',
+      instanceId: 'inst_orchestrator',
+      leaseDurationMs: 300_000,
+    });
+    const nowIso = new Date().toISOString();
+    const expiresIso = new Date(Date.now() + 300_000).toISOString();
+    dbInstance.sqlite.prepare(`
+      INSERT INTO worker_process_leases (
+        role, owner_instance_id, process_id, hostname,
+        lease_epoch, lease_expires_at, created_at, updated_at
+      ) VALUES ('EXECUTION_WORKER', 'inst_orchestrator', 1, 'localhost', 1, ?, ?, ?)
+    `).run(expiresIso, nowIso, nowIso);
+    (leaseManager as any)._leaseEpoch = 1;
+    (leaseManager as any)._acquired = true;
+
+    const context = createApplicationContext({ dbInstance, processLeaseManager: leaseManager });
     return { dbInstance, context };
   }
 
@@ -422,9 +439,11 @@ export class FailureInjectionEvaluator {
       );
 
       // Transition cycle to RUNNING on Stage 8
-      await context.repositories.cycles.updateCycleState(cycle.id, 'RUNNING', {
-        currentStage: 'EXECUTION',
-      });
+      if (context.repositories.cycles.maintenanceUpdateCycleStateUnfenced) {
+        await context.repositories.cycles.maintenanceUpdateCycleStateUnfenced(cycle.id, 'RUNNING', {
+          currentStage: 'EXECUTION',
+        });
+      }
 
       // Standby worker now successfully claims the cycle
       const claimedAfter = await worker.claimNextRunnableCycle();

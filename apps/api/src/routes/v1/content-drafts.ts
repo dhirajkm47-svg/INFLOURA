@@ -31,6 +31,7 @@ import {
   defaultProcessDraftMediaMutex,
   validateDraftCopySafety,
 } from '@infloura/tools';
+import type { IApprovalRepository } from '@infloura/database';
 import type { ApiRepositories } from '../../plugins/container.js';
 import {
   requireAuth,
@@ -1025,6 +1026,12 @@ export const contentDraftRoutes = (
           });
         }
 
+        // 5.5. Capture any active PENDING approval before render-reel invalidates it
+        const priorPendingApprovals = repos.approvals
+          ? await repos.approvals.list({ draftId, status: 'PENDING' })
+          : [];
+        const priorPendingApproval = priorPendingApprovals[0] ?? null;
+
         // 6. Execute orchestration
         await orchestrator.orchestrateReel({
           draftId,
@@ -1032,7 +1039,7 @@ export const contentDraftRoutes = (
           overwriteExisting: true,
         });
 
-        const updatedDraft = await repos.drafts.getById(draftId);
+        let updatedDraft = await repos.drafts.getById(draftId);
         if (!updatedDraft) {
           return reply.status(404).send({
             success: false,
@@ -1043,6 +1050,144 @@ export const contentDraftRoutes = (
             timestamp: new Date().toISOString(),
           });
         }
+
+        // 7. Re-issue a PENDING successor approval bound to the newly rendered mediaAsset
+        // so human review & waiting cycles can continue cleanly without stranding the draft.
+        if (priorPendingApproval && updatedDraft.mediaAsset && repos.approvals) {
+          const priorPayload = (priorPendingApproval.payload || {}) as Record<string, unknown>;
+          const priorStructured =
+            priorPayload['structuredContent'] &&
+            typeof priorPayload['structuredContent'] === 'object' &&
+            !Array.isArray(priorPayload['structuredContent'])
+              ? (priorPayload['structuredContent'] as Record<string, unknown>)
+              : {};
+          const mergedStructured = {
+            ...priorStructured,
+            mediaAsset: updatedDraft.mediaAsset,
+          };
+          const contentId =
+            typeof priorPayload['contentId'] === 'string' && priorPayload['contentId']
+              ? priorPayload['contentId']
+              : draftId;
+          const version =
+            typeof priorPayload['version'] === 'number' ? priorPayload['version'] : 1;
+          const title =
+            typeof priorPayload['title'] === 'string' && priorPayload['title']
+              ? priorPayload['title']
+              : updatedDraft.hook?.hookText || '';
+          const hookText =
+            typeof priorPayload['hookText'] === 'string' && priorPayload['hookText']
+              ? priorPayload['hookText']
+              : updatedDraft.hook?.hookText || '';
+          const primaryBody =
+            typeof priorPayload['primaryBody'] === 'string' && priorPayload['primaryBody']
+              ? priorPayload['primaryBody']
+              : updatedDraft.body || '';
+          const caption =
+            typeof priorPayload['caption'] === 'string' ? priorPayload['caption'] : '';
+          const callToActionText =
+            typeof priorPayload['callToActionText'] === 'string' && priorPayload['callToActionText']
+              ? priorPayload['callToActionText']
+              : updatedDraft.callToAction || '';
+          const keywordTrigger =
+            typeof priorPayload['keywordTrigger'] === 'string' && priorPayload['keywordTrigger'].length > 0
+              ? priorPayload['keywordTrigger']
+              : undefined;
+
+          const canonicalHash = computeCanonicalApprovalHash({
+            contentId,
+            version,
+            title,
+            hookText,
+            primaryBody,
+            caption,
+            callToActionText,
+            keywordTrigger,
+            structuredContent: mergedStructured,
+          });
+
+          const mergedPayload = {
+            ...priorPayload,
+            contentId,
+            version,
+            platform: updatedDraft.platform,
+            channel: priorPayload['channel'] || updatedDraft.platform,
+            format: updatedDraft.format,
+            title,
+            hookText,
+            primaryBody,
+            caption,
+            callToActionText,
+            ...(keywordTrigger ? { keywordTrigger } : {}),
+            mediaAsset: updatedDraft.mediaAsset,
+            structuredContent: mergedStructured,
+          };
+
+          const cycleSqlite = (repos.cycles as { sqlite?: { prepare: (sql: string) => any } } | undefined)?.sqlite;
+          const waitingCycles = repos.cycles
+            ? await repos.cycles.listCycles({ state: 'WAITING_FOR_APPROVAL' })
+            : [];
+          const affectedCycles = waitingCycles.filter(
+            (c) => Array.isArray(c.approvalRequestIds) && c.approvalRequestIds.includes(priorPendingApproval.id)
+          );
+
+          const successor = await repos.approvals.executeTransaction(async (txRepo: IApprovalRepository) => {
+            const created = await txRepo.create({
+              draftId,
+              actionType: priorPendingApproval.actionType,
+              payload: mergedPayload,
+              payloadHash: canonicalHash,
+              status: 'PENDING',
+            });
+
+            await txRepo.appendAuditEntry({
+              approvalId: created.id,
+              previousStatus: 'NONE',
+              newStatus: 'PENDING',
+              actor: 'SYSTEM',
+              metadata: {
+                reason: 'Auto-recreated pending approval after Reel media render',
+                supersededApprovalId: priorPendingApproval.id,
+                mediaAssetId: updatedDraft!.mediaAsset!.assetId,
+                payloadHash: canonicalHash,
+              },
+            });
+
+            const syncedDraft = await repos.drafts.updateContent(draftId, {
+              payloadHash: canonicalHash,
+            });
+            if (syncedDraft) {
+              updatedDraft = syncedDraft;
+            }
+
+            if (cycleSqlite) {
+              for (const c of affectedCycles) {
+                const updatedApprovalIds = [
+                  ...c.approvalRequestIds.filter((aid) => aid !== priorPendingApproval.id),
+                  created.id,
+                ];
+                cycleSqlite
+                  .prepare('UPDATE marketing_cycles SET approval_request_ids = ? WHERE id = ? AND state = ?')
+                  .run(JSON.stringify(updatedApprovalIds), c.id, 'WAITING_FOR_APPROVAL');
+              }
+            }
+
+            return created;
+          });
+
+          if (!cycleSqlite && repos.cycles?.maintenanceUpdateCycleStateUnfenced) {
+            for (const c of affectedCycles) {
+              const updatedApprovalIds = [
+                ...c.approvalRequestIds.filter((aid) => aid !== priorPendingApproval.id),
+                successor.id,
+              ];
+              await repos.cycles.maintenanceUpdateCycleStateUnfenced(c.id, 'WAITING_FOR_APPROVAL', {
+                approvalRequestIds: updatedApprovalIds,
+              });
+            }
+          }
+        }
+
         return reply.status(200).send({
           success: true,
           data: updatedDraft,

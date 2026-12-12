@@ -1,4 +1,4 @@
-import type { OAuthPlatform, OAuthRevocationJobRow } from '../schema/oauth.js';
+import type { OAuthPlatform, OAuthVaultRevocationJobRow } from '../schema/oauth.js';
 
 export interface EnqueueRevocationJobParams {
   id?: string;
@@ -29,13 +29,13 @@ export interface RevocationCompletionResult {
 }
 
 export interface IOAuthRevocationJobRepository {
-  enqueueJob(params: EnqueueRevocationJobParams): Promise<OAuthRevocationJobRow>;
-  claimNextDueJob(workerId: string, leaseDurationMs?: number): Promise<OAuthRevocationJobRow | null>;
-  completeJobAtomic(job: OAuthRevocationJobRow, workerId: string): Promise<RevocationCompletionResult>;
-  retryJob(job: OAuthRevocationJobRow, workerId: string, nextRetryAt: string, errorMessage: string): Promise<boolean>;
-  failTerminalJob(job: OAuthRevocationJobRow, workerId: string, errorMessage: string, retentionDurationDays?: number): Promise<boolean>;
+  enqueueJob(params: EnqueueRevocationJobParams): Promise<OAuthVaultRevocationJobRow>;
+  claimNextDueJob(workerId: string, leaseDurationMs?: number): Promise<OAuthVaultRevocationJobRow | null>;
+  completeJobAtomic(job: OAuthVaultRevocationJobRow, workerId: string): Promise<RevocationCompletionResult>;
+  retryJob(job: OAuthVaultRevocationJobRow, workerId: string, nextRetryAt: string, errorMessage: string): Promise<boolean>;
+  failTerminalJob(job: OAuthVaultRevocationJobRow, workerId: string, errorMessage: string, retentionDurationDays?: number): Promise<boolean>;
   recoverStrandedJobs(): Promise<number>;
   cleanupExpiredTerminalJobs(): Promise<number>;
-  findById(jobId: string): Promise<OAuthRevocationJobRow | null>;
-  listByWorkspace(workspaceId: string): Promise<OAuthRevocationJobRow[]>;
+  findById(jobId: string): Promise<OAuthVaultRevocationJobRow | null>;
+  listByWorkspace(workspaceId: string): Promise<OAuthVaultRevocationJobRow[]>;
 }

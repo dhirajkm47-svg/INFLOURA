@@ -25,12 +25,18 @@ import {
   type ScheduledBackupService,
   type VideoEditingWorker,
 } from '@infloura/tools';
-import { loadConfig, type EnvConfig, resolveAllowedOrigins } from './config/index.js';
+import {
+  loadConfig,
+  resolveAllowedCorsOrigins,
+  DEFAULT_DEVELOPMENT_ORIGINS,
+  type EnvConfig,
+} from './config/index.js';
 import type { ApiRepositories } from './plugins/container.js';
 import { errorHandler } from './plugins/error-handler.js';
 import {
   DevAuthenticator,
   ApiKeyAuthenticator,
+  DemoReadOnlyAuthenticator,
   CompositeAuthenticator,
   SqliteWorkspaceAuthorizationService,
   type IAuthenticator,
@@ -43,10 +49,25 @@ import type { ContentDraftRoutesOptions } from './routes/v1/content-drafts.js';
 import type { VideoProjectRoutesOptions } from './routes/v1/video-projects.js';
 import type { MediaAssetRoutesOptions } from './routes/v1/media-assets.js';
 import { createMediaRuntimeServices, type MediaRuntimeServices } from './media-runtime.js';
+import type { SocialRoutesOptions } from './routes/v1/social.js';
 import { webConsolePlugin } from './plugins/web-console.js';
+
+export const PRODUCTION_ALLOWED_HEADERS = [
+  'Content-Type',
+  'Authorization',
+  'x-api-key',
+  'x-correlation-id',
+];
+
+export const DEVELOPMENT_ALLOWED_HEADERS = [
+  ...PRODUCTION_ALLOWED_HEADERS,
+  'x-dev-subject',
+  'x-dev-scopes',
+];
 
 export interface ServerOptions {
   config?: EnvConfig;
+  corsAllowedOrigins?: string[];
   dbInstance?: DatabaseInstance;
   context?: ApplicationContext;
   repositories?: ApiRepositories;
@@ -66,6 +87,8 @@ export interface ServerOptions {
   managedMediaDir?: string | undefined;
   webStaticDir?: string | false | undefined;
   corsOrigins?: string[] | undefined;
+  socialOptions?: SocialRoutesOptions | undefined;
+  demoReadOnlyEnabled?: boolean | undefined;
 }
 
 /**
@@ -105,6 +128,13 @@ export async function buildServer(options?: ServerOptions): Promise<FastifyInsta
           'req.headers["x-media-ticket"]',
           'req.query.ticket',
           'headers["x-media-ticket"]',
+          'req.query.code',
+          'req.query.state',
+          'req.query.error',
+          'req.query.error_description',
+          'req.headers.authorization',
+          'req.headers["x-api-key"]',
+          'req.headers.cookie',
         ],
         censor: '[REDACTED]',
         ...(baseLogger.redact || {}),
@@ -120,39 +150,30 @@ export async function buildServer(options?: ServerOptions): Promise<FastifyInsta
   app.setValidatorCompiler(validatorCompiler);
   app.setSerializerCompiler(serializerCompiler);
 
-  // 2. Register CORS plugin with strict origin allowlist
-  const allowedOrigins = resolveAllowedOrigins(config, options?.corsOrigins);
+  // 2. Resolve Allowed CORS Origins & Register CORS Plugin (Strict Step 69 Allowlist, Fail-Closed)
+  const allowedOrigins =
+    options?.corsAllowedOrigins ??
+    options?.corsOrigins ??
+    (config.INFLOURA_CORS_ALLOWED_ORIGINS
+      ? resolveAllowedCorsOrigins(config.INFLOURA_CORS_ALLOWED_ORIGINS, config.NODE_ENV)
+      : config.CORS_ALLOWED_ORIGINS
+      ? resolveAllowedCorsOrigins(config.CORS_ALLOWED_ORIGINS, config.NODE_ENV)
+      : config.NODE_ENV === 'production'
+      ? ['https://infloura-staging.onrender.com']
+      : [...DEFAULT_DEVELOPMENT_ORIGINS]);
+
+  const allowedHeaders =
+    config.NODE_ENV === 'production'
+      ? PRODUCTION_ALLOWED_HEADERS
+      : [...DEVELOPMENT_ALLOWED_HEADERS, 'Idempotency-Key', 'Range', 'x-workspace-id'];
 
   await app.register(cors, {
-    origin: (origin, callback) => {
-      // 1. Missing Origin header: same-origin navigation, curl, worker, or direct server calls
-      if (!origin) {
-        return callback(null, true);
-      }
-
-      // 2. Strict allowlist match
-      if (allowedOrigins.includes(origin)) {
-        return callback(null, true);
-      }
-
-      // 3. Reject untrusted origin: omits Access-Control-Allow-Origin, denies preflights
-      return callback(null, false);
-    },
+    origin: allowedOrigins,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: [
-      'Content-Type',
-      'Authorization',
-      'Idempotency-Key',
-      'Range',
-      'x-api-key',
-      'x-correlation-id',
-      'x-media-ticket',
-      'x-workspace-id',
-      'x-dev-subject',
-      'x-dev-scopes',
-    ],
+    allowedHeaders,
     exposedHeaders: ['Accept-Ranges', 'Content-Range', 'Content-Length', 'Content-Disposition'],
-    credentials: true,
+    credentials: false,
+    strictPreflight: true,
     maxAge: 86400,
   });
 
@@ -194,14 +215,31 @@ export async function buildServer(options?: ServerOptions): Promise<FastifyInsta
       : createApplicationContext({ dbInstance }));
 
   // 5. Initialize Security / Authenticator
-  const authenticator =
-    options?.authenticator ??
-    (config.NODE_ENV === 'production'
-      ? new ApiKeyAuthenticator()
-      : new CompositeAuthenticator([
-          new ApiKeyAuthenticator(),
-          new DevAuthenticator({ nodeEnv: config.NODE_ENV }),
-        ]));
+  const demoReadOnlyEnabled = Boolean(
+    config.INFLOURA_DEMO_READONLY_ACCESS_ENABLED || options?.demoReadOnlyEnabled
+  );
+
+  let authenticator: IAuthenticator;
+  if (options?.authenticator) {
+    authenticator = demoReadOnlyEnabled
+      ? new CompositeAuthenticator([
+          options.authenticator,
+          new DemoReadOnlyAuthenticator({ enabled: true }),
+        ])
+      : options.authenticator;
+  } else {
+    const authenticators: IAuthenticator[] = [new ApiKeyAuthenticator()];
+    if (config.NODE_ENV !== 'production') {
+      authenticators.push(new DevAuthenticator({ nodeEnv: config.NODE_ENV }));
+    }
+    if (demoReadOnlyEnabled) {
+      authenticators.push(new DemoReadOnlyAuthenticator({ enabled: true }));
+    }
+    authenticator =
+      authenticators.length === 1
+        ? authenticators[0]!
+        : new CompositeAuthenticator(authenticators);
+  }
 
   const workspaceAuthService =
     options?.workspaceAuthService ??
@@ -286,6 +324,9 @@ export async function buildServer(options?: ServerOptions): Promise<FastifyInsta
   await app.register(
     v1Routes(context, authenticator, {
       workspaceAuthService,
+      authOptions: {
+        demoReadOnlyEnabled,
+      },
       contentDrafts: {
         ...options?.contentDraftOptions,
         workspaceAuthService: options?.contentDraftOptions?.workspaceAuthService ?? workspaceAuthService,
@@ -324,7 +365,12 @@ export async function buildServer(options?: ServerOptions): Promise<FastifyInsta
         validationRunner: mediaValidationRunner,
         managedMediaDir: options?.mediaAssetOptions?.managedMediaDir ?? effectiveMediaDir,
       },
-      managedMediaDir: effectiveMediaDir,
+      managedMediaDir: options?.managedMediaDir ?? effectiveMediaDir,
+      socialOptions: {
+        ...options?.socialOptions,
+        dbInstance: options?.socialOptions?.dbInstance ?? dbInstance,
+        platformNodeEnv: options?.socialOptions?.platformNodeEnv ?? config.NODE_ENV,
+      },
     }),
     { prefix: '/v1' }
   );

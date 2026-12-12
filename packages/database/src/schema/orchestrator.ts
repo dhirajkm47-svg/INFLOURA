@@ -43,6 +43,7 @@ export const marketingCycles = sqliteTable(
     pausedAt: text('paused_at'),
     failureReason: text('failure_reason'),
     retryCount: integer('retry_count').notNull().default(0),
+    streamEpoch: integer('stream_epoch').notNull().default(1),
     metadata: text('metadata', { mode: 'json' }).$type<Record<string, unknown>>().notNull(),
   },
   (table) => [
@@ -116,11 +117,16 @@ export const marketingCycleLocks = sqliteTable(
   {
     lockKey: text('lock_key').primaryKey(),
     cycleId: text('cycle_id').notNull(),
+    ownerInstanceId: text('owner_instance_id').notNull().default(''),
+    ownerProcessEpoch: integer('owner_process_epoch').notNull().default(1),
+    lockEpoch: integer('lock_epoch').notNull().default(1),
+    isHeld: integer('is_held').notNull().default(0),
     acquiredAt: text('acquired_at').notNull(),
     expiresAt: text('expires_at').notNull(),
   },
   (table) => [
     index('marketing_cycle_locks_cycle_id_idx').on(table.cycleId),
     index('marketing_cycle_locks_expires_at_idx').on(table.expiresAt),
+    index('marketing_cycle_locks_held_exp_idx').on(table.isHeld, table.expiresAt),
   ]
 );

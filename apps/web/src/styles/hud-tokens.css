@@ -1,0 +1,211 @@
+/* ============================================================================
+ * INFLOURA COMMAND CENTER — HUD Design Tokens & Motion Primitives (Phase 1)
+ * CSS-only semantic tokens, tactical surfaces, and reduced-motion rules.
+ * ============================================================================ */
+
+:root {
+  --hud-bg-abyss: #050912;
+  --hud-bg: #090d16;
+  --hud-surface: #0b1322;
+  --hud-surface-translucent: rgba(11, 19, 34, 0.88);
+  --hud-border: rgba(51, 65, 85, 0.75);
+  --hud-border-cyan: rgba(34, 211, 238, 0.34);
+  --hud-cyan: #06b6d4;
+  --hud-cyan-bright: #22d3ee;
+  --hud-emerald: #10b981;
+  --hud-amber: #f59e0b;
+  --hud-rose: #f43f5e;
+  --hud-shadow-panel: 0 12px 32px -12px rgba(0, 0, 0, 0.72), inset 0 1px 0 0 rgba(34, 211, 238, 0.08);
+}
+
+.hud-grid-backdrop {
+  background-color: #030712;
+  background-image:
+    radial-gradient(ellipse 56% 24% at 52% 0%, rgba(56, 189, 248, 0.28), rgba(37, 99, 235, 0.14) 50%, transparent 78%),
+    radial-gradient(circle at 52% 38%, rgba(34, 211, 238, 0.2), transparent 44%),
+    radial-gradient(circle at 12% 22%, rgba(37, 99, 235, 0.16), transparent 44%),
+    radial-gradient(circle at 88% 26%, rgba(139, 92, 246, 0.18), transparent 46%),
+    radial-gradient(circle at 52% 86%, rgba(99, 102, 241, 0.14), transparent 50%),
+    linear-gradient(to right, rgba(34, 211, 238, 0.035) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(34, 211, 238, 0.035) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 100% 100%, 100% 100%, 100% 100%, 40px 40px, 40px 40px;
+}
+
+.hud-hero-glow {
+  background-image:
+    radial-gradient(circle at 50% 48%, rgba(34, 211, 238, 0.34), rgba(59, 130, 246, 0.18) 38%, rgba(139, 92, 246, 0.16) 62%, transparent 78%);
+}
+
+.hud-holo-projector-beam {
+  background: linear-gradient(
+    to bottom,
+    rgba(103, 232, 249, 0.42) 0%,
+    rgba(56, 189, 248, 0.18) 38%,
+    rgba(139, 92, 246, 0.05) 75%,
+    transparent 100%
+  );
+  filter: blur(8px);
+}
+
+.hud-holo-pedestal {
+  background: radial-gradient(
+    ellipse 50% 50% at 50% 50%,
+    rgba(34, 211, 238, 0.38) 0%,
+    rgba(59, 130, 246, 0.16) 45%,
+    rgba(139, 92, 246, 0.12) 68%,
+    transparent 82%
+  );
+}
+
+.hud-command-hero {
+  background: linear-gradient(125deg, rgba(6, 15, 34, 0.94) 0%, rgba(12, 28, 58, 0.88) 54%, rgba(33, 20, 62, 0.84) 100%);
+  box-shadow: 0 18px 44px -18px rgba(6, 182, 212, 0.42), inset 0 1px 0 0 rgba(103, 232, 249, 0.24);
+}
+
+.hud-glass-card {
+  position: relative;
+  background: linear-gradient(160deg, rgba(8, 22, 48, 0.9) 0%, rgba(6, 14, 30, 0.94) 58%, rgba(24, 16, 52, 0.86) 100%);
+  box-shadow:
+    0 18px 40px -18px rgba(0, 0, 0, 0.85),
+    0 0 26px -12px rgba(34, 211, 238, 0.36),
+    inset 0 1px 0 0 rgba(125, 211, 252, 0.22),
+    inset 0 0 18px rgba(6, 182, 212, 0.08);
+  backdrop-filter: blur(14px);
+}
+
+.hud-sidebar-active {
+  background: linear-gradient(90deg, rgba(14, 165, 233, 0.38) 0%, rgba(37, 99, 235, 0.34) 55%, rgba(139, 92, 246, 0.22) 100%);
+  box-shadow:
+    0 0 22px -6px rgba(34, 211, 238, 0.72),
+    inset 0 1px 0 0 rgba(165, 243, 252, 0.42),
+    inset 0 0 14px rgba(34, 211, 238, 0.16);
+}
+
+.hud-panel-surface {
+  background: linear-gradient(162deg, rgba(9, 20, 44, 0.92) 0%, rgba(6, 13, 28, 0.95) 66%, rgba(22, 16, 46, 0.88) 100%);
+  box-shadow:
+    0 16px 38px -14px rgba(0, 0, 0, 0.8),
+    0 0 32px -14px rgba(34, 211, 238, 0.34),
+    inset 0 1px 0 0 rgba(125, 211, 252, 0.2),
+    inset 0 0 22px rgba(56, 189, 248, 0.06);
+  backdrop-filter: blur(14px);
+}
+
+@keyframes hudFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes hudPanelEnter {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.994);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.hud-fade-in {
+  animation: hudFadeIn 160ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.hud-panel-enter {
+  animation: hudPanelEnter 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes hudEarthDrift {
+  from {
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    transform: translate3d(var(--hud-drift-width, 360px), 0, 0);
+  }
+}
+
+@keyframes hudOrbitPulse {
+  from {
+    stroke-dashoffset: 0;
+  }
+  to {
+    stroke-dashoffset: -158;
+  }
+}
+
+.hud-orbital-stage {
+  box-shadow: var(--hud-shadow-panel);
+}
+
+.hud-orbital-stage.hud-orbital-embedded {
+  background-color: transparent !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+}
+
+.hud-orbital-stage.hud-orbital-embedded .hud-orbital-internal-orbits,
+.hud-orbital-stage.hud-orbital-embedded > div:first-of-type {
+  display: none !important;
+}
+
+.hud-earth-drift {
+  animation: hudEarthDrift 44s linear infinite;
+}
+
+.hud-orbit-pulse {
+  animation: hudOrbitPulse 4.5s linear infinite;
+}
+
+@keyframes hudBrainPulse {
+  0%,
+  100% {
+    opacity: 0.45;
+    transform: scale(0.985);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.025);
+  }
+}
+
+.hud-brain-pulse {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: hudBrainPulse 2.8s ease-in-out infinite;
+}
+
+.hud-interactive-tile {
+  transition: border-color 160ms ease, background-color 160ms ease, transform 160ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.hud-interactive-tile:hover {
+  border-color: rgba(34, 211, 238, 0.42);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hud-fade-in,
+  .hud-panel-enter {
+    animation: none !important;
+    transform: none !important;
+  }
+
+  .hud-earth-drift,
+  .hud-orbit-pulse,
+  .hud-brain-pulse {
+    animation: none !important;
+    transform: none !important;
+  }
+
+  .hud-motion-safe,
+  .hud-pulse-indicator,
+  .hud-interactive-tile,
+  .animate-ping,
+  .animate-spin {
+    animation: none !important;
+    transition-duration: 0.01ms !important;
+  }
+}

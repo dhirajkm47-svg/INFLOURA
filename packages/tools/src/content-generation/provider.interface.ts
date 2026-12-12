@@ -1,4 +1,5 @@
 import type { ContentStrategy } from '../content-strategy/types.js';
+import type { AudiencePersona } from '@infloura/schemas';
 import type {
   BrandVoiceConfig,
   ContentType,
@@ -13,6 +14,7 @@ export interface ProviderGenerationInput {
   contentType: ContentType;
   variant: 'DIRECT' | 'EDUCATIONAL' | 'STORYTELLING';
   brandVoice: BrandVoiceConfig;
+  audiencePersona?: AudiencePersona | undefined;
   verifiedProductFacts: VerifiedProductFact[];
   formatConstraints: FormatConstraintConfig;
   revisionReason?: string | undefined;

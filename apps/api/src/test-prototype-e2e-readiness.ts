@@ -22,6 +22,15 @@ export async function runPrototypeE2EReadinessTests(): Promise<{
   initializeSchema(dbInstance);
 
   const now = new Date().toISOString();
+  const leaseExp = new Date(Date.now() + 300_000).toISOString();
+  dbInstance.sqlite
+    .prepare(
+      `INSERT INTO worker_process_leases (
+        role, owner_instance_id, process_id, hostname,
+        lease_epoch, lease_expires_at, created_at, updated_at
+      ) VALUES ('EXECUTION_WORKER', 'inst_orchestrator', 1, 'localhost', 1, ?, ?, ?)`
+    )
+    .run(leaseExp, now, now);
   dbInstance.sqlite
     .prepare(
       `INSERT OR IGNORE INTO workspace_memberships (workspace_id, principal_subject, role, is_active, created_at, updated_at)
@@ -114,13 +123,14 @@ export async function runPrototypeE2EReadinessTests(): Promise<{
       const prodDb = createDatabaseClient({ dbPath: ':memory:', wal: false });
       initializeSchema(prodDb);
       const prodAuth = new CompositeAuthenticator([
-        new ApiKeyAuthenticator({ operatorKey: 'test_op_key_prod_check_123456' }),
+        new ApiKeyAuthenticator({ adminKey: 'test_op_key_prod_check_123456' }),
         new DevAuthenticator({ nodeEnv: 'production' }),
       ]);
       const prodApp = await buildServer({
         config: loadConfig({
           INFLOURA_DB_PATH: ':memory:',
           NODE_ENV: 'production',
+          INFLOURA_CORS_ALLOWED_ORIGINS: 'https://infloura.vercel.app',
           INFLOURA_MEDIA_TICKET_SECRET: '0123456789abcdef0123456789abcdef',
           LOG_LEVEL: 'silent',
         }),

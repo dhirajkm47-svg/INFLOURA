@@ -6,6 +6,7 @@ export * from './types.js';
 export * from './scopes.js';
 export * from './authenticators/dev-authenticator.js';
 export * from './authenticators/api-key-authenticator.js';
+export * from './authenticators/demo-readonly-authenticator.js';
 export * from './authenticators/composite-authenticator.js';
 export * from './guards.js';
 export * from './workspace-authorization.interface.js';

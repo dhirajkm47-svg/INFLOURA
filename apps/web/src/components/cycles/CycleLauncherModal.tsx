@@ -15,7 +15,7 @@ export const CycleLauncherModal: React.FC<CycleLauncherModalProps> = ({
   onClose,
   onSubmit,
 }) => {
-  const [channel, setChannel] = useState<'INSTAGRAM' | 'LINKEDIN' | 'TWITTER' | 'YOUTUBE'>('INSTAGRAM');
+  const [channel, setChannel] = useState<'INSTAGRAM'>('INSTAGRAM');
   const [targetAudience, setTargetAudience] = useState('CREATORS');
   const [funnelStage, setFunnelStage] = useState('MOFU_CONSIDERATION');
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -89,9 +89,15 @@ export const CycleLauncherModal: React.FC<CycleLauncherModalProps> = ({
             className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-100 font-mono focus:outline-none focus:border-cyan-500"
           >
             <option value="INSTAGRAM">INSTAGRAM (Reels, Carousels, Stories)</option>
-            <option value="LINKEDIN">LINKEDIN (Long-form, Case Studies)</option>
-            <option value="TWITTER">TWITTER (Threads, High-velocity tips)</option>
-            <option value="YOUTUBE">YOUTUBE (Shorts, Video Scripts)</option>
+            <option value="LINKEDIN" disabled>
+              LINKEDIN (Adapter unavailable in local demo)
+            </option>
+            <option value="TWITTER" disabled>
+              TWITTER (Adapter unavailable in local demo)
+            </option>
+            <option value="YOUTUBE" disabled>
+              YOUTUBE (Adapter unavailable in local demo)
+            </option>
           </select>
         </div>
 

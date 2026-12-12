@@ -8,8 +8,11 @@ import type {
   MetricQualityStatus,
   MeasurementProvenance,
 } from '@infloura/schemas';
+import type Database from 'better-sqlite3';
 import type { IMeasurementRepository, MeasurementFilterOptions } from '../interfaces/measurement.interface.js';
-import type { InflouraDatabase } from '../client.js';
+import type { DatabaseInstance, InflouraDatabase } from '../client.js';
+import type { WorkerFencingContext, WriterTestHooks } from '../interfaces/cycle.interface.js';
+import { assertWorkerFencingValid } from './fencing-assertions.js';
 import * as schema from '../schema/index.js';
 
 export function computeObservationIdempotencyKey(fields: {
@@ -31,11 +34,28 @@ export function computeObservationIdempotencyKey(fields: {
 }
 
 export class SqliteMeasurementRepository implements IMeasurementRepository {
-  constructor(private readonly db: InflouraDatabase) {}
+  private readonly db: InflouraDatabase;
+  private readonly sqlite: Database.Database;
+
+  constructor(dbOrInstance: InflouraDatabase | DatabaseInstance) {
+    if ('sqlite' in dbOrInstance && 'db' in dbOrInstance) {
+      this.db = dbOrInstance.db;
+      this.sqlite = dbOrInstance.sqlite;
+    } else {
+      this.db = dbOrInstance as InflouraDatabase;
+      this.sqlite = (dbOrInstance as any).session?.client ?? (dbOrInstance as any).$client;
+    }
+  }
 
   async recordObservation(
-    input: CreateMeasurementObservationInput & { id?: string; idempotencyKey?: string }
+    input: CreateMeasurementObservationInput & { id?: string; idempotencyKey?: string },
+    workerFencing?: WorkerFencingContext,
+    testHooks?: WriterTestHooks
   ): Promise<MeasurementObservation> {
+    if (testHooks?.beforeTransactionEntry) {
+      await testHooks.beforeTransactionEntry();
+    }
+
     const idempotencyKey =
       input.idempotencyKey ||
       computeObservationIdempotencyKey({
@@ -46,44 +66,74 @@ export class SqliteMeasurementRepository implements IMeasurementRepository {
         observationPeriodEnd: input.provenance.observationPeriodEnd,
       });
 
-    // Check if observation with idempotencyKey already exists
-    const existing = await this.getByIdempotencyKey(idempotencyKey);
-    if (existing) {
-      return existing;
-    }
+    const recordTx = this.sqlite.transaction(() => {
+      const recordedAt = new Date().toISOString();
 
-    const id = input.id || `obs_${crypto.randomUUID()}`;
-    const recordedAt = new Date().toISOString();
-
-    const newRecord: schema.InsertMeasurementObservationRow = {
-      id,
-      idempotencyKey,
-      actionId: input.actionId ?? null,
-      externalReferenceId: input.externalReferenceId ?? null,
-      channel: input.channel,
-      metricName: input.metricName,
-      metricCategory: input.metricCategory,
-      metricValue: input.metricValue ?? null,
-      unit: input.unit,
-      provenance: input.provenance,
-      qualityStatus: input.qualityStatus || 'VALID',
-      qualityReason: input.qualityReason ?? null,
-      rawPayload: input.rawPayload || {},
-      recordedAt,
-    };
-
-    try {
-      await this.db.insert(schema.measurementObservations).values(newRecord);
-    } catch (err: any) {
-      // Gracefully handle race condition if unique constraint on idempotencyKey tripped
-      if (err?.code === 'SQLITE_CONSTRAINT_UNIQUE' || String(err).includes('UNIQUE constraint failed')) {
-        const racer = await this.getByIdempotencyKey(idempotencyKey);
-        if (racer) return racer;
+      if (workerFencing) {
+        assertWorkerFencingValid(this.sqlite, workerFencing, recordedAt);
       }
-      throw err;
-    }
 
-    return this.mapToDomain(newRecord);
+      // Check if observation with idempotencyKey already exists inside transaction
+      const existingRow = this.sqlite
+        .prepare('SELECT * FROM measurement_observations WHERE idempotency_key = ?')
+        .get(idempotencyKey) as schema.MeasurementObservationRow | undefined;
+
+      if (existingRow) {
+        return this.mapToDomain(existingRow);
+      }
+
+      const id = input.id || `obs_${crypto.randomUUID()}`;
+
+      const newRecord: schema.InsertMeasurementObservationRow = {
+        id,
+        idempotencyKey,
+        actionId: input.actionId ?? null,
+        externalReferenceId: input.externalReferenceId ?? null,
+        channel: input.channel,
+        metricName: input.metricName,
+        metricCategory: input.metricCategory,
+        metricValue: input.metricValue ?? null,
+        unit: input.unit,
+        provenance: input.provenance,
+        qualityStatus: input.qualityStatus || 'VALID',
+        qualityReason: input.qualityReason ?? null,
+        rawPayload: input.rawPayload || {},
+        recordedAt,
+      };
+
+      const stmt = this.sqlite.prepare(`
+        INSERT INTO measurement_observations (
+          id, idempotency_key, action_id, external_reference_id, channel,
+          metric_name, metric_category, metric_value, unit, provenance,
+          quality_status, quality_reason, raw_payload, recorded_at
+        ) VALUES (
+          ?, ?, ?, ?, ?,
+          ?, ?, ?, ?, ?,
+          ?, ?, ?, ?
+        )
+      `);
+
+      stmt.run(
+        newRecord.id,
+        newRecord.idempotencyKey,
+        newRecord.actionId,
+        newRecord.externalReferenceId,
+        newRecord.channel,
+        newRecord.metricName,
+        newRecord.metricCategory,
+        newRecord.metricValue,
+        newRecord.unit,
+        JSON.stringify(newRecord.provenance),
+        newRecord.qualityStatus,
+        newRecord.qualityReason,
+        JSON.stringify(newRecord.rawPayload),
+        recordedAt
+      );
+
+      return this.mapToDomain(newRecord);
+    });
+
+    return recordTx.immediate();
   }
 
   async getById(id: string): Promise<MeasurementObservation | null> {

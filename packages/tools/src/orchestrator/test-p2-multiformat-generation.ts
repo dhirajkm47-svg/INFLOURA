@@ -200,11 +200,11 @@ export async function runP2MultiFormatGenerationTests(): Promise<{
     const s3 = await h.cycleRepo.getStageByType(cycle.id, 'OPPORTUNITY_ANALYSIS');
     const s4 = await h.cycleRepo.getStageByType(cycle.id, 'CONTENT_STRATEGY');
     const opps = s3!.outputReferences['opportunities'] as any[];
-    await h.cycleRepo.updateStage(s3!.id, {
+    await h.cycleRepo.maintenanceUpdateStageUnfenced(s3!.id, {
       outputReferences: { opportunities: [{ ...opps[0], lifecycle: 'QUALIFIED' }] },
     });
     const strats = s4!.outputReferences['strategies'] as any[];
-    await h.cycleRepo.updateStage(s4!.id, {
+    await h.cycleRepo.maintenanceUpdateStageUnfenced(s4!.id, {
       outputReferences: {
         strategies: [
           {
@@ -245,7 +245,7 @@ export async function runP2MultiFormatGenerationTests(): Promise<{
 
     const s3 = await h.cycleRepo.getStageByType(cycle.id, 'OPPORTUNITY_ANALYSIS');
     const opps = s3!.outputReferences['opportunities'] as any[];
-    await h.cycleRepo.updateStage(s3!.id, {
+    await h.cycleRepo.maintenanceUpdateStageUnfenced(s3!.id, {
       outputReferences: {
         opportunities: [{ ...opps[0], risk: 'MEDIUM', lifecycle: 'QUALIFIED' }],
       },
@@ -405,6 +405,18 @@ export async function runP2MultiFormatGenerationTests(): Promise<{
         );
 
       initializeSchema(dbInstance);
+
+      // Seed active Step 70 orchestrator lease required by SqliteCycleRepository.acquireLock
+      const expiresIso = new Date(Date.now() + 300_000).toISOString();
+      const leaseNowIso = new Date().toISOString();
+      dbInstance.sqlite
+        .prepare(
+          `INSERT INTO worker_process_leases (
+            role, owner_instance_id, process_id, hostname,
+            lease_epoch, lease_expires_at, created_at, updated_at
+          ) VALUES ('EXECUTION_WORKER', 'inst_orchestrator', 1, 'localhost', 1, ?, ?, ?)`
+        )
+        .run(expiresIso, leaseNowIso, leaseNowIso);
 
       const draftsRepo = new SqliteContentDraftRepository(dbInstance.db);
       // Test 10a: Pre-existing legacy draft retrieves cleanly after migration

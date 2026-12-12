@@ -17,6 +17,8 @@ import {
   SqliteOptimizationRepository,
   SqliteAttributionRepository,
   SqliteTelemetryObservationRepository,
+  SqliteBrandMemoryRepository,
+  SqliteKnowledgeVaultRepository,
 } from '@infloura/database';
 import type {
   ICycleRepository,
@@ -29,7 +31,10 @@ import type {
   IScheduleRepository,
   IWorkerHeartbeatRepository,
   ITelemetryObservationRepository,
+  IBrandMemoryRepository,
+  IKnowledgeVaultRepository,
 } from '@infloura/database';
+import { KnowledgeVaultService } from './knowledge-vault/service.js';
 
 import {
   InMemoryMeasurementRepository,
@@ -77,6 +82,7 @@ import { MarketingOrchestrator } from './orchestrator/marketing-orchestrator.js'
 import { IntervalScheduler } from './scheduler/scheduler.js';
 import { MarketingCycleWorker } from './worker/marketing-worker.js';
 import { WorkerHeartbeatService } from './worker/heartbeat-service.js';
+import { DatabaseProcessLeaseManager } from './execution/process-lease.js';
 
 import type { IInstaFlowClient } from './instaflow/provider.interface.js';
 import { createInstaFlowClient } from './instaflow/provider-factory.js';
@@ -84,6 +90,7 @@ import { loadInstaFlowConfig } from './instaflow/config.js';
 
 export interface ApplicationContextOptions {
   dbInstance?: DatabaseInstance | undefined;
+  processLeaseManager?: DatabaseProcessLeaseManager | undefined;
   cycleRepo?: ICycleRepository | undefined;
   approvalRepo?: IApprovalRepository | undefined;
   outboxRepo?: IOutboxRepository | undefined;
@@ -120,6 +127,10 @@ export interface ApplicationContextOptions {
   heartbeatService?: WorkerHeartbeatService | undefined;
   instaFlowClient?: IInstaFlowClient | undefined;
   memoryPublisher?: IMemoryPublisher | undefined;
+  brandMemoryRepo?: IBrandMemoryRepository | undefined;
+  knowledgeVaultRepo?: IKnowledgeVaultRepository | undefined;
+  knowledgeVaultService?: KnowledgeVaultService | undefined;
+  allowImmediateDevWindow?: boolean | undefined;
 }
 
 export interface ApplicationRepositories {
@@ -140,6 +151,8 @@ export interface ApplicationRepositories {
   attributions: IAttributionRepository;
   policies: IOptimizationRepository;
   observations: ITelemetryObservationRepository;
+  brandMemory?: IBrandMemoryRepository | undefined;
+  knowledgeVault?: IKnowledgeVaultRepository | undefined;
 }
 
 export interface ApplicationContext {
@@ -162,6 +175,7 @@ export interface ApplicationContext {
   opportunityEngine: MarketingOpportunityEngine;
   contentStrategyEngine: ContentStrategyEngine;
   instaFlowClient: IInstaFlowClient;
+  knowledgeVaultService?: KnowledgeVaultService | undefined;
   repositories: ApplicationRepositories;
   db?: DatabaseInstance | undefined;
 }
@@ -193,6 +207,13 @@ export function createApplicationContext(options?: ApplicationContextOptions): A
   const attributionRepo = options?.attributionRepo ?? (db ? new SqliteAttributionRepository(db.db) : new InMemoryAttributionRepository());
   const policyRepo = options?.policyRepo ?? (db ? new SqliteOptimizationRepository(db.db) : new InMemoryOptimizationRepository());
   const observationRepo = options?.observationRepo ?? (db ? new SqliteTelemetryObservationRepository(db) : ({} as ITelemetryObservationRepository));
+  const brandMemoryRepo = options?.brandMemoryRepo ?? (db ? new SqliteBrandMemoryRepository(db) : undefined);
+  const knowledgeVaultRepo =
+    options?.knowledgeVaultRepo ??
+    (db?.sqlite ? new SqliteKnowledgeVaultRepository(db.sqlite) : undefined);
+  const knowledgeVaultService =
+    options?.knowledgeVaultService ??
+    (knowledgeVaultRepo ? new KnowledgeVaultService(knowledgeVaultRepo) : undefined);
 
   const repositories: ApplicationRepositories = {
     cycles: cycleRepo,
@@ -212,6 +233,8 @@ export function createApplicationContext(options?: ApplicationContextOptions): A
     attributions: attributionRepo,
     policies: policyRepo,
     observations: observationRepo,
+    brandMemory: brandMemoryRepo,
+    knowledgeVault: knowledgeVaultRepo,
   };
 
   // 2. Resolve Domain Engines & Tools
@@ -279,6 +302,13 @@ export function createApplicationContext(options?: ApplicationContextOptions): A
   const optimizationEngine = options?.optimizationEngine ?? new OptimizationEngine(policyRepo, approvalRepo);
   const policyRegistry = options?.policyRegistry ?? new PolicyRegistry(policyRepo);
 
+  const effectiveAllowImmediateDevWindow =
+    Boolean(options?.allowImmediateDevWindow) && process.env['NODE_ENV'] !== 'production';
+
+  const hasSignalPersistence = typeof (signalsRepo as IRawSignalRepository)?.create === 'function';
+  const hasTrendPersistence = typeof (trendsRepo as ITrendRepository)?.create === 'function';
+  const hasOpportunityPersistence = typeof (opportunitiesRepo as IOpportunityRepository)?.create === 'function';
+
   // 3. Resolve Marketing Orchestrator
   const orchestrator = options?.orchestrator ?? new MarketingOrchestrator(cycleRepo, {
     webResearchTool,
@@ -301,14 +331,31 @@ export function createApplicationContext(options?: ApplicationContextOptions): A
     policyRegistry,
     instaFlowClient,
     draftsRepo,
+    signalsRepo: hasSignalPersistence ? signalsRepo : undefined,
+    trendsRepo: hasTrendPersistence ? trendsRepo : undefined,
+    opportunitiesRepo: hasOpportunityPersistence ? opportunitiesRepo : undefined,
     telemetryObservationRepo: observationRepo,
     outboxRepo,
+    brandMemoryRepo,
+    allowImmediateDevWindow: effectiveAllowImmediateDevWindow,
   });
 
   // 4. Resolve Scheduler & Workers
+  if (options?.processLeaseManager) {
+    orchestrator.setProcessLeaseManager(options.processLeaseManager);
+  }
+
   const scheduler = options?.scheduler ?? new IntervalScheduler(scheduleRepo, orchestrator);
   const heartbeatService = options?.heartbeatService ?? new WorkerHeartbeatService(heartbeatRepo);
-  const cycleWorker = options?.cycleWorker ?? new MarketingCycleWorker(cycleRepo, orchestrator, heartbeatService);
+  const cycleWorker =
+    options?.cycleWorker ??
+    new MarketingCycleWorker(cycleRepo, orchestrator, heartbeatService, {
+      processLeaseManager: options?.processLeaseManager,
+    });
+
+  if (options?.processLeaseManager) {
+    cycleWorker.setProcessLeaseManager(options.processLeaseManager);
+  }
 
   heartbeatService.registerComponent('cycleWorker', {
     name: 'cycleWorker',
@@ -341,6 +388,7 @@ export function createApplicationContext(options?: ApplicationContextOptions): A
     opportunityEngine,
     contentStrategyEngine,
     instaFlowClient,
+    knowledgeVaultService,
     repositories,
     ...(db ? { db } : {}),
   };

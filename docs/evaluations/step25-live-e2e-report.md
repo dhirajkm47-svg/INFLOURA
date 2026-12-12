@@ -1,7 +1,7 @@
 # STEP 25 — Live End-to-End Autonomous Marketing Cycle & Production-Readiness Evaluation Report
 
-**Evaluation ID**: `eval_1796628230181_u9qed`  
-**Evaluation Timestamp**: `2026-12-07T07:23:50.181Z`  
+**Evaluation ID**: `eval_1796892921774_bzylo`  
+**Evaluation Timestamp**: `2026-12-10T08:55:21.774Z`  
 **Selected Execution Mode**: `CONTROLLED_INTEGRATION`  
 **Overall Result**: **`PASS`**  
 
@@ -9,7 +9,7 @@
 
 ## 1. Evaluation Environment
 
-- **Node Version**: `v26.13.1`
+- **Node Version**: `v24.18.0`
 - **Platform**: `win32`
 - **Database Path**: `:memory:` (in-memory: `true`)
 
@@ -25,37 +25,37 @@
 
 ## 3. End-to-End 11-Stage Cycle Execution
 
-- **Cycle ID**: `cyc_1796628230197_a533ae8d`
-- **Correlation ID**: `corr_eval_1796628230181_u9qed`
+- **Cycle ID**: `cyc_1796892921829_51f6ffac`
+- **Correlation ID**: `corr_eval_1796892921774_bzylo`
 - **Scope**: `channel: INSTAGRAM, targetAudience: CREATORS`
 - **Final State**: **`COMPLETED`**
-- **Total Latency**: `68ms`
+- **Total Latency**: `131ms`
 
 ### Stage-by-Stage Checkpoint Results
 
 | Stage # | Stage Type | Status | Duration | Provenance |
 | :--- | :--- | :--- | :--- | :--- |
 | **1** | `RESEARCH` | `COMPLETED` | `2ms` | `CONTROLLED_INTEGRATION_FIXTURE` |
-| **2** | `TREND_ANALYSIS` | `COMPLETED` | `1ms` | `CONTROLLED_INTEGRATION_FIXTURE` |
-| **3** | `OPPORTUNITY_ANALYSIS` | `COMPLETED` | `1ms` | `CONTROLLED_INTEGRATION_FIXTURE` |
-| **4** | `CONTENT_STRATEGY` | `COMPLETED` | `2ms` | `CONTROLLED_INTEGRATION_FIXTURE` |
-| **5** | `CONTENT_GENERATION` | `COMPLETED` | `2ms` | `CONTROLLED_INTEGRATION_FIXTURE` |
-| **6** | `VALIDATION` | `COMPLETED` | `0ms` | `CONTROLLED_INTEGRATION_FIXTURE` |
-| **7** | `HUMAN_APPROVAL` | `COMPLETED` | `8ms` | `CONTROLLED_INTEGRATION_FIXTURE` |
-| **8** | `EXECUTION` | `COMPLETED` | `1ms` | `CONTROLLED_INTEGRATION_FIXTURE` |
-| **9** | `MEASUREMENT` | `COMPLETED` | `1ms` | `CONTROLLED_INTEGRATION_FIXTURE` |
-| **10** | `LEARNING` | `COMPLETED` | `2ms` | `CONTROLLED_INTEGRATION_FIXTURE` |
-| **11** | `OPTIMIZATION` | `COMPLETED` | `2ms` | `CONTROLLED_INTEGRATION_FIXTURE` |
+| **2** | `TREND_ANALYSIS` | `COMPLETED` | `4ms` | `CONTROLLED_INTEGRATION_FIXTURE` |
+| **3** | `OPPORTUNITY_ANALYSIS` | `COMPLETED` | `3ms` | `CONTROLLED_INTEGRATION_FIXTURE` |
+| **4** | `CONTENT_STRATEGY` | `COMPLETED` | `3ms` | `CONTROLLED_INTEGRATION_FIXTURE` |
+| **5** | `CONTENT_GENERATION` | `COMPLETED` | `3ms` | `CONTROLLED_INTEGRATION_FIXTURE` |
+| **6** | `VALIDATION` | `COMPLETED` | `1ms` | `CONTROLLED_INTEGRATION_FIXTURE` |
+| **7** | `HUMAN_APPROVAL` | `COMPLETED` | `11ms` | `CONTROLLED_INTEGRATION_FIXTURE` |
+| **8** | `EXECUTION` | `COMPLETED` | `3ms` | `CONTROLLED_INTEGRATION_FIXTURE` |
+| **9** | `MEASUREMENT` | `COMPLETED` | `3ms` | `CONTROLLED_INTEGRATION_FIXTURE` |
+| **10** | `LEARNING` | `COMPLETED` | `3ms` | `CONTROLLED_INTEGRATION_FIXTURE` |
+| **11** | `OPTIMIZATION` | `COMPLETED` | `4ms` | `CONTROLLED_INTEGRATION_FIXTURE` |
 
 ### Persisted Artifacts & Lineage
 
 - **Research Signals**: `3` signals
 - **Trend Signals**: `1` trends
 - **Marketing Opportunities**: `1` opportunities
-- **Strategy Plan ID**: `strat_5337d53e-e563-4af6-8260-33c81a98222f`
-- **Generated Draft ID**: `draft_4329691b-6886-4419-afbc-a0912861bb14`
-- **Approval Request ID**: `appr_5eb69b7d-b08d-42a0-a8c4-c3f82a4badb3` (Status: `APPROVED`)
-- **Outbox Message ID**: `act_f86e93b1-3c9b-40ae-aa81-3bd263dc4c40` (Status: `SENT`)
+- **Strategy Plan ID**: `strat_06a3500c-731b-4fa8-bebd-bc556c40a57f`
+- **Generated Draft ID**: `draft_b22072e4-3780-4eb3-acfa-dd700673a12f`
+- **Approval Request ID**: `appr_ea9b3fb3-fb53-49cc-826c-7ce9807b72bd` (Status: `APPROVED`)
+- **Outbox Message ID**: `act_01a95b83-50e9-44a7-ae11-d34edbee8c47` (Status: `SENT`)
 - **Measurement Observations**: `2` records
 - **Evidence-Gated Learnings**: `1` learnings
 - **Optimization Proposals**: `1` proposals
@@ -69,16 +69,16 @@
 
 | Scenario ID | Scenario Name | Result | Duration | Behavior Verified |
 | :--- | :--- | :--- | :--- | :--- |
-| **SCENARIO_A** | Web Provider Timeout Failure Handling | **`PASS`** | `22ms` | Stage transitioned to FAILED, error logged, retry attempt recorded (1/3) |
-| **SCENARIO_B** | Content Generation Timeout Handling | **`PASS`** | `21ms` | Content generation stage failed safely without corrupting draft repository |
-| **SCENARIO_C** | InstaFlow Temporary Network Failure (HTTP 503) | **`PASS`** | `17ms` | Outbox event scheduled for retry (retryCount: 1, nextAttemptAt: 2026-12-07T07:23:55.312Z) |
-| **SCENARIO_D** | Worker Crash Mid-Cycle & Standby Recovery | **`PASS`** | `21ms` | Cycle reclaimed by standby_worker_node_2 at checkpoint stage CONTENT_STRATEGY |
-| **SCENARIO_E** | Approval Waiting Durability Across Worker Restarts | **`PASS`** | `20ms` | Cycle remained unclaimable while PENDING, and resumed at EXECUTION after approval |
-| **SCENARIO_F** | Duplicate Execution Idempotency Protection | **`PASS`** | `18ms` | External adapter executed exactly 1 time (callCount: 1) |
-| **SCENARIO_G** | Duplicate Measurement Ingestion Deduplication | **`PASS`** | `20ms` | Observation deduplicated (isDuplicate: true, observationId: obs_ed2a11db-908c-4fae-9c2a-bc6e89752074) |
-| **SCENARIO_H** | Corrupted Stage Checkpoint Fail-Closed Protection | **`PASS`** | `22ms` | Stage transitioned to FAILED and halted cycle progression safely (Trend analysis stage cannot run: Research checkpoint output is missing, corrupted, or contains empty evidence.) |
-| **SCENARIO_I** | Expired Worker Lease Safe Reclamation | **`PASS`** | `22ms` | Expired lease claimed by worker_reclaimer |
-| **SCENARIO_J** | Active Unexpired Lease Protection | **`PASS`** | `17ms` | Rival worker returned null and skipped actively owned cycle |
+| **SCENARIO_A** | Web Provider Timeout Failure Handling | **`PASS`** | `49ms` | Stage transitioned to FAILED, error logged, retry attempt recorded (1/3) |
+| **SCENARIO_B** | Content Generation Timeout Handling | **`PASS`** | `67ms` | Content generation stage failed safely without corrupting draft repository |
+| **SCENARIO_C** | InstaFlow Temporary Network Failure (HTTP 503) | **`PASS`** | `67ms` | Outbox event scheduled for retry (retryCount: 1, nextAttemptAt: 2026-12-10T08:55:27.091Z) |
+| **SCENARIO_D** | Worker Crash Mid-Cycle & Standby Recovery | **`PASS`** | `54ms` | Cycle reclaimed by standby_worker_node_2 at checkpoint stage CONTENT_STRATEGY |
+| **SCENARIO_E** | Approval Waiting Durability Across Worker Restarts | **`PASS`** | `62ms` | Cycle remained unclaimable while PENDING, and resumed at EXECUTION after approval |
+| **SCENARIO_F** | Duplicate Execution Idempotency Protection | **`PASS`** | `55ms` | External adapter executed exactly 1 time (callCount: 1) |
+| **SCENARIO_G** | Duplicate Measurement Ingestion Deduplication | **`PASS`** | `45ms` | Observation deduplicated (isDuplicate: true, observationId: obs_6ceba963-aa7f-4ccc-95e4-95f342899011) |
+| **SCENARIO_H** | Corrupted Stage Checkpoint Fail-Closed Protection | **`PASS`** | `56ms` | Stage transitioned to FAILED and halted cycle progression safely (Trend analysis stage cannot run: Research checkpoint output is missing, corrupted, or contains empty evidence.) |
+| **SCENARIO_I** | Expired Worker Lease Safe Reclamation | **`PASS`** | `60ms` | Expired lease claimed by worker_reclaimer |
+| **SCENARIO_J** | Active Unexpired Lease Protection | **`PASS`** | `60ms` | Rival worker returned null and skipped actively owned cycle |
 
 ## 5. Critical Reality Boundary
 

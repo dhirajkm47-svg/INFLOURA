@@ -29,6 +29,16 @@ export async function runStep52ApiAuthTests(): Promise<{
 
   const dbInstance = createDatabaseClient({ dbPath: ':memory:', wal: false });
   initializeSchema(dbInstance);
+
+  const nowIso = new Date().toISOString();
+  const expiresIso = new Date(Date.now() + 300_000).toISOString();
+  dbInstance.sqlite.prepare(`
+    INSERT INTO worker_process_leases (
+      role, owner_instance_id, process_id, hostname,
+      lease_epoch, lease_expires_at, created_at, updated_at
+    ) VALUES ('EXECUTION_WORKER', 'inst_orchestrator', 1, 'localhost', 1, ?, ?, ?)
+  `).run(expiresIso, nowIso, nowIso);
+
   const context = createApplicationContext({ dbInstance });
 
   const TEST_ADMIN_KEY = 'test_secret_admin_key_step52';
@@ -37,6 +47,7 @@ export async function runStep52ApiAuthTests(): Promise<{
 
   const authenticator = new ApiKeyAuthenticator({
     adminKey: TEST_ADMIN_KEY,
+    operatorKey: TEST_OPERATOR_KEY,
     readOnlyKey: TEST_READONLY_KEY,
   });
 
@@ -99,17 +110,24 @@ export async function runStep52ApiAuthTests(): Promise<{
     assert.strictEqual(body.error.code, 'UNAUTHORIZED');
   });
 
-  // 4. Removed operator key is rejected
-  await test('4. Operator key is rejected', async () => {
+  // 4. Operator key verifies identity and grants operator permissions via /v1/auth/me
+  await test('4. Operator key verifies identity with role OPERATOR and hasOperatorAccess=true', async () => {
     const res = await app.inject({
       method: 'GET',
       url: '/v1/auth/me',
       headers: {
-        authorization: 'Bearer test_secret_operator_key_step52',
+        authorization: `Bearer ${TEST_OPERATOR_KEY}`,
       },
     });
 
-    assert.strictEqual(res.statusCode, 401);
+    assert.strictEqual(res.statusCode, 200);
+    const body = JSON.parse(res.payload);
+    assert.strictEqual(body.success, true);
+    assert.strictEqual(body.data.subject, 'human_operator');
+    assert.strictEqual(body.data.role, 'OPERATOR');
+    assert.strictEqual(body.data.hasOperatorAccess, true);
+    assert.ok(body.data.scopes.includes('approvals:write'));
+    assert.ok(body.data.scopes.includes('cycles:write'));
   });
 
   // 5. ReadOnly key verifies identity with role READONLY and hasOperatorAccess=false

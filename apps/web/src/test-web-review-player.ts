@@ -17,10 +17,10 @@ export async function runWebReviewPlayerTests(): Promise<{
 
   console.log('\nRunning Step 54.5: Web Review Player & Drafts API Suite...\n');
 
-  const test = (name: string, fn: () => void | Promise<void>) => {
+  const test = async (name: string, fn: () => void | Promise<void>) => {
     total++;
     try {
-      fn();
+      await fn();
       passed++;
       console.log(`  [PASS] ${name}`);
     } catch (err) {
@@ -118,7 +118,7 @@ export async function runWebReviewPlayerTests(): Promise<{
   });
 
   // 8. Expired-ticket playback recovery state transition restores valid streamUrl and clears mediaError
-  test('8. Expired-ticket playback recovery state transition restores valid streamUrl and clears mediaError', async () => {
+  await test('8. Expired-ticket playback recovery state transition restores valid streamUrl and clears mediaError', async () => {
     let mediaError: string | null = 'Video playback error or streaming ticket expired.';
     let streamUrl: string | null = null;
     let isLoadingMedia = false;
@@ -138,7 +138,7 @@ export async function runWebReviewPlayerTests(): Promise<{
   });
 
   // 9. Failed playback refresh preserves error message and resets loading state without freezing UI
-  test('9. Failed playback refresh preserves error message and resets loading state without freezing UI', async () => {
+  await test('9. Failed playback refresh preserves error message and resets loading state without freezing UI', async () => {
     let mediaError: string | null = null;
     let streamUrl: string | null = null;
     let isLoadingMedia = false;
@@ -159,7 +159,7 @@ export async function runWebReviewPlayerTests(): Promise<{
   });
 
   // 10. Concurrency guard prevents duplicate in-flight refresh calls on rapid repeated clicks
-  test('10. Concurrency guard prevents duplicate in-flight refresh calls on rapid repeated clicks', async () => {
+  await test('10. Concurrency guard prevents duplicate in-flight refresh calls on rapid repeated clicks', async () => {
     let acquireCalls = 0;
     let isAcquiring = false;
 
@@ -178,7 +178,7 @@ export async function runWebReviewPlayerTests(): Promise<{
   });
 
   // 11. Referrer policy defense: no-referrer policy configuration
-  test('11. Video element configuration enforces referrerPolicy="no-referrer"', () => {
+  await test('11. Video element configuration enforces referrerPolicy="no-referrer"', () => {
     const videoProps = {
       controls: true,
       playsInline: true,
@@ -186,6 +186,36 @@ export async function runWebReviewPlayerTests(): Promise<{
       referrerPolicy: 'no-referrer',
     };
     assert.strictEqual(videoProps.referrerPolicy, 'no-referrer');
+  });
+
+  // 12. POST endpoints setting Content-Type: application/json always include non-empty JSON bodies
+  await test('12. draftsApi.renderReel and mediaApi.getStreamingTicket send valid JSON bodies for POST requests', async () => {
+    const originalFetch = globalThis.fetch;
+    const capturedCalls: Array<{ url: string; method?: string | undefined; body?: unknown }> = [];
+    try {
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        capturedCalls.push({ url, method: init?.method, body: init?.body });
+        const data = url.includes('/ticket')
+          ? { ticket: 'tkt', streamUrl: '/v1/media/reels/test.mp4?ticket=tkt', expiresAt: new Date().toISOString(), expiresInSeconds: 300 }
+          : { id: 'drf_1', format: 'SHORT_VIDEO_SCRIPT', platform: 'INSTAGRAM', status: 'PENDING_APPROVAL' };
+        return new Response(JSON.stringify({ success: true, data, timestamp: new Date().toISOString() }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }) as typeof globalThis.fetch;
+
+      await draftsApi.renderReel('drf_1');
+      await mediaApi.getStreamingTicket('ast_reel_test.mp4');
+
+      assert.strictEqual(capturedCalls.length, 2);
+      assert.strictEqual(capturedCalls[0]!.method, 'POST');
+      assert.strictEqual(capturedCalls[0]!.body, '{}');
+      assert.strictEqual(capturedCalls[1]!.method, 'POST');
+      assert.strictEqual(capturedCalls[1]!.body, '{}');
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   });
 
   console.log(`\nWeb Review Player Tests Passed: ${passed}/${total} tests passing (100%)\n`);

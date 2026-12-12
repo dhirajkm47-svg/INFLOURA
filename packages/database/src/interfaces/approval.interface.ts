@@ -5,6 +5,7 @@ import type {
   ApprovalAuditEntry,
   CreateApprovalAuditEntryInput,
 } from '@infloura/schemas';
+import type { WorkerFencingContext, WriterTestHooks } from './cycle.interface.js';
 
 export interface ApprovalFilterOptions {
   status?: ApprovalStatus | undefined;
@@ -15,7 +16,11 @@ export interface ApprovalFilterOptions {
 }
 
 export interface IApprovalRepository {
-  create(input: CreateApprovalRequestInput & { id?: string }): Promise<ApprovalRequest>;
+  create(
+    input: CreateApprovalRequestInput & { id?: string },
+    workerFencing?: WorkerFencingContext,
+    testHooks?: WriterTestHooks
+  ): Promise<ApprovalRequest>;
   getById(id: string): Promise<ApprovalRequest | null>;
   getByDraftId(draftId: string): Promise<ApprovalRequest | null>;
   getByIds?(ids: string[]): Promise<ApprovalRequest[]>;

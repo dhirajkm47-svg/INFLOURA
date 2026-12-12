@@ -6,7 +6,7 @@ import type {
   AcquireRefreshLeaseResult,
   ClockFn,
 } from '../interfaces/oauth-credential.interface.js';
-import type { OAuthPlatform, OAuthCredentialRow, OAuthCredentialStatus } from '../schema/oauth.js';
+import type { OAuthPlatform, OAuthVaultCredentialRow, OAuthCredentialStatus } from '../schema/oauth.js';
 
 export interface EncryptedTokenBundle {
   ciphertext: string;
@@ -56,7 +56,7 @@ export class SqliteOAuthCredentialRepository implements IOAuthCredentialReposito
   async upsertCredentialWithPreservation(
     params: UpsertCredentialParams,
     overrideOptions?: UpsertCredentialOptions
-  ): Promise<OAuthCredentialRow> {
+  ): Promise<OAuthVaultCredentialRow> {
     const rawDb = this.sqlite;
     const cipher = overrideOptions?.cipher ?? this.defaultOptions?.cipher;
     const buildAad = overrideOptions?.buildAad ?? this.defaultOptions?.buildAad;
@@ -78,7 +78,7 @@ export class SqliteOAuthCredentialRepository implements IOAuthCredentialReposito
       // 1. Acquire RESERVED write lock immediately; prevent concurrent reconnects or updates
       const selectStmt = rawDb.prepare(`
         SELECT *
-        FROM oauth_credentials
+        FROM oauth_vault_credentials
         WHERE workspace_id = @workspaceId
           AND platform = @platform
           AND account_reference = @accountReference
@@ -172,7 +172,7 @@ export class SqliteOAuthCredentialRepository implements IOAuthCredentialReposito
 
       // 2. Perform atomic upsert
       const upsertStmt = rawDb.prepare(`
-        INSERT INTO oauth_credentials (
+        INSERT INTO oauth_vault_credentials (
           id, workspace_id, platform, account_reference, account_name, auth_type,
           encrypted_access_token, access_token_iv, access_token_auth_tag,
           encrypted_refresh_token, refresh_token_iv, refresh_token_auth_tag,
@@ -202,7 +202,7 @@ export class SqliteOAuthCredentialRepository implements IOAuthCredentialReposito
           requires_interactive_renewal = excluded.requires_interactive_renewal,
           scopes = excluded.scopes,
           status = 'ACTIVE',
-          credential_version = oauth_credentials.credential_version + 1,
+          credential_version = oauth_vault_credentials.credential_version + 1,
           lease_owner = NULL,
           lease_expires_at = NULL,
           lease_purpose = NULL,
@@ -246,10 +246,10 @@ export class SqliteOAuthCredentialRepository implements IOAuthCredentialReposito
     workspaceId: string,
     platform: OAuthPlatform,
     accountReference: string
-  ): Promise<OAuthCredentialRow | null> {
+  ): Promise<OAuthVaultCredentialRow | null> {
     const rawDb = this.sqlite;
     const stmt = rawDb.prepare(`
-      SELECT * FROM oauth_credentials
+      SELECT * FROM oauth_vault_credentials
       WHERE workspace_id = ? AND platform = ? AND account_reference = ?
     `);
     const row = stmt.get(workspaceId, platform, accountReference) as any;
@@ -258,15 +258,15 @@ export class SqliteOAuthCredentialRepository implements IOAuthCredentialReposito
     return this.mapRow(row);
   }
 
-  async listByWorkspace(workspaceId: string, platform?: OAuthPlatform): Promise<OAuthCredentialRow[]> {
+  async listByWorkspace(workspaceId: string, platform?: OAuthPlatform): Promise<OAuthVaultCredentialRow[]> {
     const rawDb = this.sqlite;
     let stmt;
     let rows: any[];
     if (platform) {
-      stmt = rawDb.prepare('SELECT * FROM oauth_credentials WHERE workspace_id = ? AND platform = ?');
+      stmt = rawDb.prepare('SELECT * FROM oauth_vault_credentials WHERE workspace_id = ? AND platform = ?');
       rows = stmt.all(workspaceId, platform) as any[];
     } else {
-      stmt = rawDb.prepare('SELECT * FROM oauth_credentials WHERE workspace_id = ?');
+      stmt = rawDb.prepare('SELECT * FROM oauth_vault_credentials WHERE workspace_id = ?');
       rows = stmt.all(workspaceId) as any[];
     }
 
@@ -276,7 +276,7 @@ export class SqliteOAuthCredentialRepository implements IOAuthCredentialReposito
   async updateStatus(id: string, status: OAuthCredentialStatus, error?: string): Promise<boolean> {
     const rawDb = this.sqlite;
     const stmt = rawDb.prepare(`
-      UPDATE oauth_credentials
+      UPDATE oauth_vault_credentials
       SET status = ?, revocation_last_error = ?, updated_at = ?
       WHERE id = ?
     `);
@@ -297,7 +297,7 @@ export class SqliteOAuthCredentialRepository implements IOAuthCredentialReposito
       const leaseExpiresAt = new Date(new Date(lockAcquiredNow).getTime() + leaseDurationMs).toISOString();
 
       const updateStmt = rawDb.prepare(`
-        UPDATE oauth_credentials
+        UPDATE oauth_vault_credentials
         SET
           lease_owner = @workerId,
           lease_expires_at = @leaseExpiresAt,
@@ -324,7 +324,7 @@ export class SqliteOAuthCredentialRepository implements IOAuthCredentialReposito
       }
 
       const selectStmt = rawDb.prepare(`
-        SELECT * FROM oauth_credentials
+        SELECT * FROM oauth_vault_credentials
         WHERE workspace_id = @workspaceId
           AND platform = @platform
           AND account_reference = @accountReference
@@ -381,7 +381,7 @@ export class SqliteOAuthCredentialRepository implements IOAuthCredentialReposito
     const releaseTx = rawDb.transaction(() => {
       const lockAcquiredNow = this.clock();
       const stmt = rawDb.prepare(`
-        UPDATE oauth_credentials
+        UPDATE oauth_vault_credentials
         SET
           lease_owner = NULL,
           lease_expires_at = NULL,
@@ -413,7 +413,7 @@ export class SqliteOAuthCredentialRepository implements IOAuthCredentialReposito
 
       // 2. Execute lease-fenced persistence SQL with lockAcquiredNow
       const updateStmt = rawDb.prepare(`
-        UPDATE oauth_credentials
+        UPDATE oauth_vault_credentials
         SET
           encrypted_access_token = @newEncryptedAccessToken,
           access_token_iv = @newAccessTokenIv,
@@ -467,12 +467,12 @@ export class SqliteOAuthCredentialRepository implements IOAuthCredentialReposito
     platform: OAuthPlatform,
     accountReference: string,
     expectedVersion: number
-  ): Promise<{ success: boolean; credential?: OAuthCredentialRow }> {
+  ): Promise<{ success: boolean; credential?: OAuthVaultCredentialRow }> {
     const rawDb = this.sqlite;
     const tx = rawDb.transaction(() => {
       const lockAcquiredNow = this.clock();
       const updateStmt = rawDb.prepare(`
-        UPDATE oauth_credentials
+        UPDATE oauth_vault_credentials
         SET
           status = 'REVOCATION_PENDING',
           credential_version = credential_version + 1,
@@ -500,7 +500,7 @@ export class SqliteOAuthCredentialRepository implements IOAuthCredentialReposito
       }
 
       const selectStmt = rawDb.prepare(`
-        SELECT * FROM oauth_credentials
+        SELECT * FROM oauth_vault_credentials
         WHERE workspace_id = @workspaceId
           AND platform = @platform
           AND account_reference = @accountReference
@@ -552,12 +552,12 @@ export class SqliteOAuthCredentialRepository implements IOAuthCredentialReposito
     platform: OAuthPlatform,
     accountReference: string,
     expectedVersion: number
-  ): Promise<{ success: boolean; credential?: OAuthCredentialRow }> {
+  ): Promise<{ success: boolean; credential?: OAuthVaultCredentialRow }> {
     const rawDb = this.sqlite;
     const tx = rawDb.transaction(() => {
       const lockAcquiredNow = this.clock();
       const updateStmt = rawDb.prepare(`
-        UPDATE oauth_credentials
+        UPDATE oauth_vault_credentials
         SET
           status = 'DISCONNECTED_LOCAL',
           encrypted_access_token = '',
@@ -590,7 +590,7 @@ export class SqliteOAuthCredentialRepository implements IOAuthCredentialReposito
       }
 
       const selectStmt = rawDb.prepare(`
-        SELECT * FROM oauth_credentials
+        SELECT * FROM oauth_vault_credentials
         WHERE workspace_id = @workspaceId
           AND platform = @platform
           AND account_reference = @accountReference
@@ -640,11 +640,11 @@ export class SqliteOAuthCredentialRepository implements IOAuthCredentialReposito
   async listCredentialsDueForRefresh(
     platform: OAuthPlatform,
     refreshBeforeTimestamp: string
-  ): Promise<OAuthCredentialRow[]> {
+  ): Promise<OAuthVaultCredentialRow[]> {
     const rawDb = this.sqlite;
     const currentTime = this.clock();
     const stmt = rawDb.prepare(`
-      SELECT * FROM oauth_credentials
+      SELECT * FROM oauth_vault_credentials
       WHERE platform = ?
         AND status = 'ACTIVE'
         AND expires_at <= ?
@@ -690,7 +690,7 @@ export class SqliteOAuthCredentialRepository implements IOAuthCredentialReposito
     const cleanupTx = rawDb.transaction(() => {
       const lockAcquiredNow = this.clock();
       const stmt = rawDb.prepare(`
-        UPDATE oauth_credentials
+        UPDATE oauth_vault_credentials
         SET
           encrypted_access_token = '',
           access_token_iv = '',
@@ -712,7 +712,7 @@ export class SqliteOAuthCredentialRepository implements IOAuthCredentialReposito
     return cleanupTx.immediate();
   }
 
-  private mapRow(row: any): OAuthCredentialRow {
+  private mapRow(row: any): OAuthVaultCredentialRow {
     return {
       id: row.id,
       workspaceId: row.workspace_id,

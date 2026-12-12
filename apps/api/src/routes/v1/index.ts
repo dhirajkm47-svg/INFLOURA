@@ -4,7 +4,7 @@ import { createApplicationContext } from '@infloura/tools';
 import type { ApiRepositories } from '../../plugins/container.js';
 import type { IAuthenticator, IWorkspaceAuthorizationService } from '../../security/index.js';
 import { healthRoutes } from './health.js';
-import { authRoutes } from './auth.js';
+import { authRoutes, type AuthRoutesOptions } from './auth.js';
 import { trendRoutes } from './trends.js';
 import { opportunityRoutes } from './opportunities.js';
 import { contentDraftRoutes, type ContentDraftRoutesOptions } from './content-drafts.js';
@@ -19,6 +19,7 @@ import { workerRoutes } from './worker.js';
 import { mediaRoutes } from './media.js';
 import { videoProjectRoutes, type VideoProjectRoutesOptions } from './video-projects.js';
 import { mediaAssetRoutes, type MediaAssetRoutesOptions } from './media-assets.js';
+import { socialRoutes, type SocialRoutesOptions } from './social.js';
 
 export interface V1RoutesOptions {
   workspaceAuthService?: IWorkspaceAuthorizationService | undefined;
@@ -26,6 +27,8 @@ export interface V1RoutesOptions {
   videoProjects?: VideoProjectRoutesOptions | undefined;
   mediaAssets?: MediaAssetRoutesOptions | undefined;
   managedMediaDir?: string | undefined;
+  socialOptions?: SocialRoutesOptions | undefined;
+  authOptions?: AuthRoutesOptions | undefined;
 }
 
 export const v1Routes = (
@@ -64,7 +67,7 @@ export const v1Routes = (
     await fastify.register(healthRoutes(context, authenticator));
 
     // 2. Authenticated Identity & Permissions Probe (Step 52)
-    await fastify.register(authRoutes(authenticator));
+    await fastify.register(authRoutes(authenticator, options?.authOptions));
 
     // 3. Trend & Opportunity Intelligence
     await fastify.register(trendRoutes(context.repositories, authenticator));
@@ -125,6 +128,9 @@ export const v1Routes = (
         managedMediaDir: options?.mediaAssets?.managedMediaDir ?? options?.managedMediaDir,
       })
     );
+
+    // 11. Step 5D Phase 2 Fastify OAuth Routes (YouTube & LinkedIn)
+    await fastify.register(socialRoutes(contextOrRepos, authenticator, options?.socialOptions));
   };
 };
 

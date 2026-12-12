@@ -73,6 +73,10 @@ Set the following environment variables in the Render Dashboard under **Environm
 | `INSTAGRAM_EXECUTION_ENABLED`| `false` | **MANDATORY SAFETY:** Keeps live publishing kill switch active. |
 | `INFLOURA_INSTAFLOW_PROVIDER`| `mock` | **MANDATORY SAFETY:** Uses offline Mock InstaFlow provider. |
 | `INFLOURA_API_KEY` | `<GENERATE_SECURE_RANDOM_SECRET>` | Secret API token for operator and UI authentication. |
+| `INFLOURA_CORS_ALLOWED_ORIGINS` | `https://infloura-staging.onrender.com` | Comma-separated list of strictly validated HTTPS origins permitted for cross-origin browser requests (required in production). |
+
+> [!NOTE]
+> `INFLOURA_CORS_ALLOWED_ORIGINS` strictly requires WHATWG origin identity (`protocol://hostname[:port]`). Trailing slashes (e.g. `/`), subpaths (`/ui`), query parameters, hash fragments, user credentials, wildcards (`*`), and insecure HTTP protocols are rejected fail-closed during production server startup. In development, omitting this variable falls back to the 4 local loopback origins (`localhost:5173`, `127.0.0.1:5173`, `localhost:4000`, `127.0.0.1:4000`). If a misconfiguration occurs on Render, update the value in Render Dashboard -> Environment to trigger a healthy restart.
 
 > [!CAUTION]
 > Never set `INSTAGRAM_EXECUTION_ENABLED=true` or `INSTAGRAM_EXECUTION_MODE=LIVE` during initial deployment. Live execution is strictly forbidden until the live milestone is reached and approved.

@@ -29,5 +29,10 @@ export * from './video-scene-plan.repository.js';
 export * from './video-quality-evaluation.repository.js';
 export * from './video-revision-proposal.repository.js';
 export * from './video-editing-orchestrator.repository.js';
-
+export * from './brand-memory.repository.js';
+export * from './fencing-assertions.js';
+export * from './knowledge-vault-trigger-validator.js';
+export * from './knowledge-vault.repository.js';
+export * from './social-account.repository.js';
+export * from './credential-vault.repository.js';
 

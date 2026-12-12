@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import type {
   OAuthPlatform,
   IOAuthCredentialRepository,
-  OAuthCredentialRow,
+  OAuthVaultCredentialRow,
 } from '@infloura/database';
 import {
   VaultCipher,
@@ -11,8 +11,8 @@ import {
   type EncryptedTokenBundle,
 } from '../crypto/index.js';
 import type { IOAuthProviderClient } from './provider-client.interface.js';
-import { YouTubeOAuthClient } from './providers/youtube-oauth-client.js';
-import { LinkedInOAuthClient } from './providers/linkedin-oauth-client.js';
+import { OAuthVaultYouTubeClient } from './providers/youtube-oauth-client.js';
+import { OAuthVaultLinkedInClient } from './providers/linkedin-oauth-client.js';
 import { InstagramOAuthClient } from './providers/instagram-oauth-client.js';
 
 export const REFRESH_WINDOW_THRESHOLDS_MS: Record<OAuthPlatform, number> = {
@@ -23,7 +23,7 @@ export const REFRESH_WINDOW_THRESHOLDS_MS: Record<OAuthPlatform, number> = {
 };
 
 export function isCredentialDueForRefresh(
-  credential: Pick<OAuthCredentialRow, 'platform' | 'expiresAt'>,
+  credential: Pick<OAuthVaultCredentialRow, 'platform' | 'expiresAt'>,
   now = new Date().toISOString()
 ): boolean {
   const thresholdMs = REFRESH_WINDOW_THRESHOLDS_MS[credential.platform] ?? (15 * 60 * 1000);
@@ -72,7 +72,7 @@ export interface OAuthLifecycleServiceOptions {
 export interface CheckAndRefreshResult {
   refreshed: boolean;
   reason?: string;
-  credential?: OAuthCredentialRow;
+  credential?: OAuthVaultCredentialRow;
 }
 
 export class OAuthLifecycleService {
@@ -93,8 +93,8 @@ export class OAuthLifecycleService {
     this.clock = options.clock ?? (() => new Date().toISOString());
 
     this.clients = new Map();
-    this.clients.set('YOUTUBE', options.customClients?.['YOUTUBE'] || new YouTubeOAuthClient());
-    this.clients.set('LINKEDIN', options.customClients?.['LINKEDIN'] || new LinkedInOAuthClient());
+    this.clients.set('YOUTUBE', options.customClients?.['YOUTUBE'] || new OAuthVaultYouTubeClient());
+    this.clients.set('LINKEDIN', options.customClients?.['LINKEDIN'] || new OAuthVaultLinkedInClient());
     this.clients.set(
       'INSTAGRAM_BUSINESS',
       options.customClients?.['INSTAGRAM_BUSINESS'] || new InstagramOAuthClient()

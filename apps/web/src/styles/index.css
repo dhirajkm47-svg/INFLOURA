@@ -1,34 +1,47 @@
+@import './hud-tokens.css';
+
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
 @layer base {
   body {
-    @apply bg-background text-slate-100 font-sans;
+    @apply bg-hud-abyss text-slate-100 font-sans;
+  }
+
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible,
+  [tabindex]:focus-visible {
+    outline: 2px solid #22d3ee;
+    outline-offset: 2px;
   }
 }
 
 @layer components {
   .jarvis-hud-panel {
-    background: linear-gradient(160deg, rgba(12, 20, 38, 0.94) 0%, rgba(7, 11, 22, 0.98) 100%);
-    border: 1px solid rgba(34, 211, 238, 0.22);
-    box-shadow: 0 0 24px rgba(6, 182, 212, 0.08), inset 0 1px 0 rgba(165, 243, 252, 0.08);
+    background: linear-gradient(162deg, rgba(9, 20, 44, 0.92) 0%, rgba(6, 13, 28, 0.96) 66%, rgba(22, 16, 46, 0.9) 100%);
+    border: 1px solid rgba(56, 189, 248, 0.36);
+    box-shadow: 0 0 28px -12px rgba(34, 211, 238, 0.32), inset 0 1px 0 rgba(165, 243, 252, 0.18);
+    backdrop-filter: blur(12px);
   }
   .jarvis-grid-bg {
     background-image:
-      linear-gradient(to right, rgba(34, 211, 238, 0.04) 1px, transparent 1px),
-      linear-gradient(to bottom, rgba(34, 211, 238, 0.04) 1px, transparent 1px);
+      linear-gradient(to right, rgba(34, 211, 238, 0.045) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(34, 211, 238, 0.045) 1px, transparent 1px);
     background-size: 28px 28px;
   }
 }
 
-/* Custom scrollbar for dark console */
+/* Custom scrollbar for INFLOURA Command Center */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
 ::-webkit-scrollbar-track {
-  background: #090d16;
+  background: #050912;
 }
 ::-webkit-scrollbar-thumb {
   background: #1e293b;

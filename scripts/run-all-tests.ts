@@ -120,7 +120,30 @@ import { runP2MultiFormatGenerationTests } from '../packages/tools/src/orchestra
 import { runP2ContentDraftsApiTests } from '../apps/api/src/test-p2-content-drafts-api.js';
 import { runP3DryRunOrchestratorTests } from '../packages/tools/src/orchestrator/test-p3-dryrun-orchestrator.js';
 import { runP3ApprovalWorkflowApiTests } from '../apps/api/src/test-p3-approval-workflow-api.js';
-
+import { runStep69CorsSecurityTests } from '../apps/api/src/test-step69-cors-security.js';
+import { runStep70Unit1Tests } from '../packages/database/src/test-step70-unit1-migration.js';
+import { runStep70Unit2Tests } from '../packages/tools/src/execution/test-step70-unit2-process-lease.js';
+import { runStep70Unit3ScopeLockTests } from '../packages/database/src/test-step70-unit3-scope-lock.js';
+import { runStep70Unit4MutationFencingTests } from '../packages/database/src/test-step70-unit4-mutation-fencing.js';
+import { runStep70Unit5MigrationTests } from '../packages/database/src/test-step70-unit5-migration.js';
+import { runStep70Unit5OutboxRepositoryTests } from '../packages/database/src/test-step70-unit5-outbox-repository.js';
+import { runStep70Unit6ConcurrencyTests } from '../packages/tools/src/worker/test-step70-unit6-concurrency.js';
+import { runBrandMemoryDatabaseTests } from '../packages/database/src/test-brand-memory.js';
+import { runBrandAudienceRuntimeTests } from '../packages/agent-runtime/src/test-brand-audience-memory.js';
+import { runBrandMemoryGenerationTests } from '../packages/tools/src/content-generation/test-brand-memory-generation.js';
+import { runMarketingSkillEngineTests } from '../packages/agent-runtime/src/test-marketing-skill-engine.js';
+import { runStep72KnowledgeVaultMigrationTests } from '../packages/database/src/test-step72-knowledge-vault-migration.js';
+import { runStep72KnowledgeVaultRepositoryTests } from '../packages/database/src/test-step72-knowledge-vault-repository.js';
+import { runStep72KnowledgeVaultTests } from '../packages/tools/src/knowledge-vault/test-step72-knowledge-vault.js';
+import { runStep5dPhase1MigrationTests } from '../packages/database/src/test-step5d-phase1-migration.js';
+import { runStep5dPhase1RepositoryTests } from '../packages/database/src/test-step5d-phase1-repository.js';
+import { runVaultPkceTests } from '../packages/tools/test/social/test-vault-pkce.js';
+import { runOAuthStateTests } from '../packages/tools/test/social/test-oauth-state.js';
+import { runStep58OAuthIdentityTests } from '../apps/api/src/test-step58-oauth-identity.js';
+import { runStep59PlatformClientTests } from '../packages/tools/test/social/test-step59-platform-clients.js';
+import { runStep60CredentialLifecycleTests } from '../packages/tools/test/social/test-step60-credential-lifecycle.js';
+import { runDualOAuthVaultMigrationTests } from '../packages/database/src/test-dual-oauth-vault-migration.js';
+import { runDualOAuthCoexistenceTests } from '../apps/api/src/test-dual-oauth-coexistence.js';
 
 
 
@@ -643,6 +666,183 @@ async function main() {
       name: 'Working Prototype P3 API: Status Bundle, Draft Editing, Approvals & Dry-Run E2E',
       fn: runP3ApprovalWorkflowApiTests,
       defaultCount: 12,
+    },
+    {
+      name: 'CORS Security Policy & Fail-Closed Origin Enforcement (Step 69 CORS)',
+      fn: runStep69CorsSecurityTests,
+      defaultCount: 24,
+    },
+    {
+      name: 'Worker Lease & Scope Lock Schema Migration (Step 70 Unit 1)',
+      fn: async () => {
+        const res = await runStep70Unit1Tests();
+        return { success: res.passed === res.total, testsPassed: res.passed, totalTests: res.total };
+      },
+      defaultCount: 6,
+    },
+    {
+      name: 'Database Process Lease Hardening (Step 70 Unit 2)',
+      fn: async () => {
+        const res = await runStep70Unit2Tests();
+        return { success: res.passed === res.total, testsPassed: res.passed, totalTests: res.total };
+      },
+      defaultCount: 10,
+    },
+    {
+      name: 'Scope Lock Lifecycle & Takeover Alignment (Step 70 Unit 3)',
+      fn: runStep70Unit3ScopeLockTests,
+      defaultCount: 11,
+    },
+    {
+      name: 'Cycle & Stage Mutation Fencing Enforcement (Step 70 Unit 4)',
+      fn: runStep70Unit4MutationFencingTests,
+      defaultCount: 11,
+    },
+    {
+      name: 'Outbox Schema Evolution & Migration Safety (Step 70 Unit 5.1)',
+      fn: async () => {
+        const res = await runStep70Unit5MigrationTests();
+        return { success: res.passed === res.total, testsPassed: res.passed, totalTests: res.total };
+      },
+      defaultCount: 8,
+    },
+    {
+      name: 'Outbox Repository Claim & Mutation Hardening (Step 70 Unit 5.2)',
+      fn: async () => {
+        const res = await runStep70Unit5OutboxRepositoryTests();
+        return { success: res.passed === res.total, testsPassed: res.passed, totalTests: res.total };
+      },
+      defaultCount: 33,
+    },
+    {
+      name: 'Marketing Cycle Concurrency & Takeover Alignment (Step 70 Unit 6)',
+      fn: async () => {
+        const res = await runStep70Unit6ConcurrencyTests();
+        return { success: res.success, testsPassed: res.passed, totalTests: res.total };
+      },
+      defaultCount: 32,
+    },
+    {
+      name: 'Brand Memory Database Repositories (Hermes Unit 2)',
+      fn: async () => {
+        const res = await runBrandMemoryDatabaseTests();
+        return { success: res.passed === res.total, testsPassed: res.passed, totalTests: res.total };
+      },
+      defaultCount: 8,
+    },
+    {
+      name: 'Brand & Audience Agent Runtime Memory (Hermes Unit 2)',
+      fn: async () => {
+        const res = await runBrandAudienceRuntimeTests();
+        return { success: res.passed === res.total, testsPassed: res.passed, totalTests: res.total };
+      },
+      defaultCount: 5,
+    },
+    {
+      name: 'Brand Memory Generation & Orchestration (Hermes Unit 2)',
+      fn: async () => {
+        const res = await runBrandMemoryGenerationTests();
+        return { success: res.success, testsPassed: res.testsPassed, totalTests: res.totalTests };
+      },
+      defaultCount: 8,
+    },
+    {
+      name: 'Marketing Skill Engine & Governed Tool Authorization (Hermes)',
+      fn: async () => {
+        const res = await runMarketingSkillEngineTests();
+        return { success: res.success, testsPassed: res.testsPassed, totalTests: res.totalTests };
+      },
+      defaultCount: 75,
+    },
+    {
+      name: 'Step 72: Knowledge Vault Schema Migration & Trigger Safety',
+      fn: async () => {
+        const res = await runStep72KnowledgeVaultMigrationTests();
+        return { success: res.passed === res.total, testsPassed: res.passed, totalTests: res.total };
+      },
+      defaultCount: 10,
+    },
+    {
+      name: 'Step 72: Knowledge Vault Repository & FTS5 Search',
+      fn: async () => {
+        const res = await runStep72KnowledgeVaultRepositoryTests();
+        return { success: res.passed === res.total, testsPassed: res.passed, totalTests: res.total };
+      },
+      defaultCount: 7,
+    },
+    {
+      name: 'Step 72: Knowledge Vault Service & Snippet Safety',
+      fn: async () => {
+        const res = await runStep72KnowledgeVaultTests();
+        return { success: res.passed === res.total, testsPassed: res.passed, totalTests: res.total };
+      },
+      defaultCount: 7,
+    },
+    {
+      name: 'Step 5D Phase 1: Social Relational Schema Migration & DDL',
+      fn: async () => {
+        const res = await runStep5dPhase1MigrationTests();
+        return { success: res.passed === res.total, testsPassed: res.passed, totalTests: res.total };
+      },
+      defaultCount: 9,
+    },
+    {
+      name: 'Step 5D Phase 1: Social Repositories & Tenant Isolation',
+      fn: async () => {
+        const res = await runStep5dPhase1RepositoryTests();
+        return { success: res.passed === res.total, testsPassed: res.passed, totalTests: res.total };
+      },
+      defaultCount: 12,
+    },
+    {
+      name: 'Step 5D Phase 2: Security Vault & PKCE Engine',
+      fn: async () => {
+        const res = await runVaultPkceTests();
+        return { success: res.passed === res.total, testsPassed: res.passed, totalTests: res.total };
+      },
+      defaultCount: 15,
+    },
+    {
+      name: 'Step 5D Phase 2: OAuth State & Key Rotation Overlap',
+      fn: async () => {
+        const res = await runOAuthStateTests();
+        return { success: res.passed === res.total, testsPassed: res.passed, totalTests: res.total };
+      },
+      defaultCount: 12,
+    },
+    {
+      name: 'Step 5D Phase 2: Fastify OAuth Routes & Security Headers',
+      fn: async () => {
+        const res = await runStep58OAuthIdentityTests();
+        return { success: res.passed === res.total, testsPassed: res.passed, totalTests: res.total };
+      },
+      defaultCount: 16,
+    },
+    {
+      name: 'Step 5D Phase 3: OAuth Platform Clients & Social Credential Resolver',
+      fn: async () => {
+        const res = await runStep59PlatformClientTests();
+        return { success: res.passed === res.total, testsPassed: res.passed, totalTests: res.total };
+      },
+      defaultCount: 29,
+    },
+    {
+      name: 'Step 5D Phase 4: Credential Lifecycle, Refresh Lease & Durable Revocation',
+      fn: async () => {
+        const res = await runStep60CredentialLifecycleTests();
+        return { success: res.passed === res.total, testsPassed: res.passed, totalTests: res.total };
+      },
+      defaultCount: 21,
+    },
+    {
+      name: 'Dual OAuth Vault Coexistence: 8-State Migration & Schema Parity (v73)',
+      fn: runDualOAuthVaultMigrationTests,
+      defaultCount: 8,
+    },
+    {
+      name: 'Dual OAuth Vault Coexistence: AES-GCM Decrypt Parity, Gating & Backup v73',
+      fn: runDualOAuthCoexistenceTests,
+      defaultCount: 5,
     },
   ];
 

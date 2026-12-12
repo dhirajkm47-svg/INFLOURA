@@ -9,6 +9,17 @@ export default defineConfig({
   build: {
     outDir: 'dist/client',
     emptyOutDir: true,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          const normalized = id.replace(/\\/g, '/');
+          if (normalized.includes('/node_modules/three/')) {
+            return 'vendor-three';
+          }
+          return undefined;
+        },
+      },
+    },
   },
   plugins: [react()],
   server: {
@@ -16,10 +27,6 @@ export default defineConfig({
     host: '127.0.0.1',
     proxy: {
       '/v1': {
-        target: 'http://127.0.0.1:4000',
-        changeOrigin: true,
-      },
-      '/health': {
         target: 'http://127.0.0.1:4000',
         changeOrigin: true,
       },

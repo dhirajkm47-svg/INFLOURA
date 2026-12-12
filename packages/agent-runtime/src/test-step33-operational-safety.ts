@@ -216,7 +216,10 @@ export async function runOperationalSafetyTests(): Promise<{
       assert.strictEqual(claimedByBAfterExpiry.id, job.id);
       const payloadB = claimedByBAfterExpiry.payload as any;
       assert.strictEqual(payloadB.lease?.ownerId, 'worker_safety_B');
-      await outboxRepo.markSent(job.id);
+      await outboxRepo.markSent(job.id, {
+        claimToken: claimedByBAfterExpiry.claimToken!,
+        expectedClaimEpoch: claimedByBAfterExpiry.claimEpoch!,
+      });
     });
 
     // -----------------------------------------------------------------------

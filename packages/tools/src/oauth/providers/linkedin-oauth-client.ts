@@ -9,7 +9,7 @@ import type {
 } from '../provider-client.interface.js';
 import { OAuthProviderPayloadError } from '../provider-client.interface.js';
 
-export class LinkedInOAuthClient implements IOAuthProviderClient {
+export class OAuthVaultLinkedInClient implements IOAuthProviderClient {
   public readonly platform = 'LINKEDIN' as const;
 
   constructor(private readonly customFetch: typeof fetch = fetch) {}

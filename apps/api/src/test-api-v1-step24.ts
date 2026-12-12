@@ -29,6 +29,16 @@ export async function runApiStep24Tests(): Promise<{
 
   const dbInstance = createDatabaseClient({ dbPath: ':memory:', wal: false });
   initializeSchema(dbInstance);
+
+  const nowIso = new Date().toISOString();
+  const expiresIso = new Date(Date.now() + 300_000).toISOString();
+  dbInstance.sqlite.prepare(`
+    INSERT INTO worker_process_leases (
+      role, owner_instance_id, process_id, hostname,
+      lease_epoch, lease_expires_at, created_at, updated_at
+    ) VALUES ('EXECUTION_WORKER', 'inst_orchestrator', 1, 'localhost', 1, ?, ?, ?)
+  `).run(expiresIso, nowIso, nowIso);
+
   const context = createApplicationContext({ dbInstance });
   const app = await buildServer({ context, autoInitSchema: false });
 
@@ -192,9 +202,11 @@ export async function runApiStep24Tests(): Promise<{
       currentStage: 'HUMAN_APPROVAL',
     });
 
-    await (context.repositories.cycles as any).updateCycleState(cycle.id, 'WAITING_FOR_APPROVAL', {
-      approvalRequestIds: [approval.id],
-    });
+    if (context.repositories.cycles.maintenanceUpdateCycleStateUnfenced) {
+      await context.repositories.cycles.maintenanceUpdateCycleStateUnfenced(cycle.id, 'WAITING_FOR_APPROVAL', {
+        approvalRequestIds: [approval.id],
+      });
+    }
 
     // 4. Operator approves
     const approveRes = await app.inject({

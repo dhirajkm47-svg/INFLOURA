@@ -2,10 +2,8 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "installCommand": "pnpm install --filter @infloura/web... --frozen-lockfile",
   "buildCommand": "pnpm run build",
-  "env": {
-    "VITE_API_BASE_URL": "https://infloura-staging.onrender.com/v1"
-  },
   "outputDirectory": "dist/client",
+  "env": { "VITE_API_BASE_URL": "https://infloura-staging.onrender.com/v1" },
   "rewrites": [
     {
       "source": "/(.*)",

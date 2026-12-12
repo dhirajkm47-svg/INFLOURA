@@ -13,6 +13,11 @@ export const WorkerConfigSchema = z.object({
   WORKER_LEASE_DURATION_MS: z.coerce.number().int().min(10000).max(3600000).default(300_000),
   WORKER_SHUTDOWN_TIMEOUT_MS: z.coerce.number().int().min(100).max(120000).default(10000),
   VIDEO_WORKER_SHUTDOWN_TIMEOUT_MS: z.coerce.number().int().min(50).max(150000).default(65000),
+  SOCIAL_LIFECYCLE_POLL_INTERVAL_MS: z.coerce.number().int().min(500).max(3600000).default(30000),
+  SOCIAL_REFRESH_WINDOW_MS: z.coerce.number().int().min(1000).max(86400000).default(900000),
+  SOCIAL_REFRESH_LEASE_DURATION_MS: z.coerce.number().int().min(1000).max(600000).default(60000),
+  SOCIAL_OAUTH_TIMEOUT_MS: z.coerce.number().int().min(1000).max(120000).default(10000),
+  SOCIAL_REVOCATION_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(20).default(5),
   WORKER_MEDIA_MAINTENANCE_ENABLED: z
     .union([
       z.boolean(),
@@ -73,6 +78,14 @@ export function loadWorkerConfig(overrides?: Partial<WorkerConfig>): WorkerConfi
     WORKER_SHUTDOWN_TIMEOUT_MS: overrides?.WORKER_SHUTDOWN_TIMEOUT_MS ?? process.env.WORKER_SHUTDOWN_TIMEOUT_MS,
     VIDEO_WORKER_SHUTDOWN_TIMEOUT_MS:
       overrides?.VIDEO_WORKER_SHUTDOWN_TIMEOUT_MS ?? process.env.VIDEO_WORKER_SHUTDOWN_TIMEOUT_MS,
+    SOCIAL_LIFECYCLE_POLL_INTERVAL_MS:
+      overrides?.SOCIAL_LIFECYCLE_POLL_INTERVAL_MS ?? process.env.SOCIAL_LIFECYCLE_POLL_INTERVAL_MS,
+    SOCIAL_REFRESH_WINDOW_MS: overrides?.SOCIAL_REFRESH_WINDOW_MS ?? process.env.SOCIAL_REFRESH_WINDOW_MS,
+    SOCIAL_REFRESH_LEASE_DURATION_MS:
+      overrides?.SOCIAL_REFRESH_LEASE_DURATION_MS ?? process.env.SOCIAL_REFRESH_LEASE_DURATION_MS,
+    SOCIAL_OAUTH_TIMEOUT_MS: overrides?.SOCIAL_OAUTH_TIMEOUT_MS ?? process.env.SOCIAL_OAUTH_TIMEOUT_MS,
+    SOCIAL_REVOCATION_MAX_ATTEMPTS:
+      overrides?.SOCIAL_REVOCATION_MAX_ATTEMPTS ?? process.env.SOCIAL_REVOCATION_MAX_ATTEMPTS,
     WORKER_MEDIA_MAINTENANCE_ENABLED:
       overrides?.WORKER_MEDIA_MAINTENANCE_ENABLED ?? process.env.WORKER_MEDIA_MAINTENANCE_ENABLED,
     VIDEO_EDITING_WORKER_ENABLED:

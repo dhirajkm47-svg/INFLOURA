@@ -2,6 +2,7 @@ import type {
   MeasurementObservation,
   CreateMeasurementObservationInput,
 } from '@infloura/schemas';
+import type { WorkerFencingContext, WriterTestHooks } from './cycle.interface.js';
 
 export interface MeasurementFilterOptions {
   actionId?: string | undefined;
@@ -13,7 +14,11 @@ export interface MeasurementFilterOptions {
 }
 
 export interface IMeasurementRepository {
-  recordObservation(input: CreateMeasurementObservationInput & { id?: string; idempotencyKey?: string }): Promise<MeasurementObservation>;
+  recordObservation(
+    input: CreateMeasurementObservationInput & { id?: string; idempotencyKey?: string },
+    workerFencing?: WorkerFencingContext,
+    testHooks?: WriterTestHooks
+  ): Promise<MeasurementObservation>;
   getById(id: string): Promise<MeasurementObservation | null>;
   getByIdempotencyKey(key: string): Promise<MeasurementObservation | null>;
   listByActionId(actionId: string): Promise<MeasurementObservation[]>;

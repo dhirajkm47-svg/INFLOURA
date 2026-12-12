@@ -281,6 +281,7 @@ export class ContentGenerationEngine implements IContentGenerationEngine {
       contentType,
       variant: input.requestedVariant,
       brandVoice: input.brandVoice,
+      audiencePersona: input.audiencePersona,
       verifiedProductFacts: verifiedFacts,
       formatConstraints: input.formatConstraints,
       revisionReason: input.revisionReason,
@@ -297,7 +298,8 @@ export class ContentGenerationEngine implements IContentGenerationEngine {
       contentType,
       input.brandVoice,
       verifiedFacts,
-      input.formatConstraints
+      input.formatConstraints,
+      input.audiencePersona
     );
 
     const payloadHash = generateContentPayloadHash(
@@ -405,6 +407,7 @@ export class ContentGenerationEngine implements IContentGenerationEngine {
         contentType,
         variant: altVariantType,
         brandVoice: input.brandVoice,
+        audiencePersona: input.audiencePersona,
         verifiedProductFacts: verifiedFacts,
         formatConstraints: input.formatConstraints,
       });
@@ -416,7 +419,8 @@ export class ContentGenerationEngine implements IContentGenerationEngine {
         contentType,
         input.brandVoice,
         verifiedFacts,
-        input.formatConstraints
+        input.formatConstraints,
+        input.audiencePersona
       );
 
       const altHash = generateContentPayloadHash(

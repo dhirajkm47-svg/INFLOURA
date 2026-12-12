@@ -8,9 +8,43 @@ import {
 } from '@infloura/schemas';
 import { requireAuth, type IAuthenticator } from '../../security/index.js';
 
-export const authRoutes = (authenticator: IAuthenticator): FastifyPluginAsync => {
+export interface AuthRoutesOptions {
+  demoReadOnlyEnabled?: boolean | undefined;
+}
+
+const DemoStatusResponseSchema = z.object({
+  demoReadOnlyEnabled: z.boolean(),
+});
+
+export const authRoutes = (
+  authenticator: IAuthenticator,
+  options?: AuthRoutesOptions
+): FastifyPluginAsync => {
   return async (fastify) => {
     const app = fastify.withTypeProvider<ZodTypeProvider>();
+
+    // GET /v1/auth/demo-status - Public indicator of whether explicit read-only demo access is enabled
+    app.get(
+      '/auth/demo-status',
+      {
+        schema: {
+          description: 'Report whether explicitly configured read-only demo access is active',
+          tags: ['Security'],
+          response: {
+            200: createApiResponseSchema(DemoStatusResponseSchema),
+          },
+        },
+      },
+      async () => {
+        return {
+          success: true,
+          data: {
+            demoReadOnlyEnabled: Boolean(options?.demoReadOnlyEnabled),
+          },
+          timestamp: new Date().toISOString(),
+        };
+      }
+    );
 
     // GET /v1/auth/me - Authenticated Identity & Permissions Probe
     app.get(

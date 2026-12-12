@@ -6,7 +6,7 @@ import type {
   ClaimedFlowSession,
 } from '../interfaces/oauth-flow-session.interface.js';
 import { OAuthFlowQuotaExceededError } from '../interfaces/oauth-flow-session.interface.js';
-import type { OAuthFlowSessionRow } from '../schema/oauth.js';
+import type { OAuthVaultFlowSessionRow } from '../schema/oauth.js';
 
 export class SqliteOAuthFlowSessionRepository implements IOAuthFlowSessionRepository {
   private readonly sqlite: SqliteDatabase;
@@ -26,7 +26,7 @@ export class SqliteOAuthFlowSessionRepository implements IOAuthFlowSessionReposi
     const createTx = rawDb.transaction(() => {
       // 1. Scoped purge of expired or consumed flow sessions for this workspace/principal
       const purgeStmt = rawDb.prepare(`
-        DELETE FROM oauth_flow_sessions
+        DELETE FROM oauth_vault_flow_sessions
         WHERE workspace_id = @workspaceId
           AND principal_subject = @principalSubject
           AND (expires_at <= @now OR consumed_at IS NOT NULL)
@@ -40,7 +40,7 @@ export class SqliteOAuthFlowSessionRepository implements IOAuthFlowSessionReposi
       // 2. Count active (unconsumed, unexpired) flow sessions for this exact workspace & principal
       const countStmt = rawDb.prepare(`
         SELECT COUNT(*) AS activeCount
-        FROM oauth_flow_sessions
+        FROM oauth_vault_flow_sessions
         WHERE workspace_id = @workspaceId
           AND principal_subject = @principalSubject
           AND consumed_at IS NULL
@@ -59,7 +59,7 @@ export class SqliteOAuthFlowSessionRepository implements IOAuthFlowSessionReposi
 
       // 4. Insert new flow session
       const insertStmt = rawDb.prepare(`
-        INSERT INTO oauth_flow_sessions (
+        INSERT INTO oauth_vault_flow_sessions (
           state_token, workspace_id, principal_subject, platform, redirect_uri,
           encrypted_code_verifier, code_verifier_iv, code_verifier_auth_tag,
           key_version, expected_scopes, session_cookie_hash, expires_at,
@@ -97,7 +97,7 @@ export class SqliteOAuthFlowSessionRepository implements IOAuthFlowSessionReposi
 
     const claimTx = rawDb.transaction(() => {
       const updateStmt = rawDb.prepare(`
-        UPDATE oauth_flow_sessions
+        UPDATE oauth_vault_flow_sessions
         SET consumed_at = @now
         WHERE state_token = @stateToken
           AND session_cookie_hash = @sessionCookieHash
@@ -129,7 +129,7 @@ export class SqliteOAuthFlowSessionRepository implements IOAuthFlowSessionReposi
           code_verifier_auth_tag AS codeVerifierAuthTag,
           key_version AS keyVersion,
           expected_scopes AS expectedScopes
-        FROM oauth_flow_sessions
+        FROM oauth_vault_flow_sessions
         WHERE state_token = @stateToken
       `);
 
@@ -158,7 +158,7 @@ export class SqliteOAuthFlowSessionRepository implements IOAuthFlowSessionReposi
 
     const denyTx = rawDb.transaction(() => {
       const updateStmt = rawDb.prepare(`
-        UPDATE oauth_flow_sessions
+        UPDATE oauth_vault_flow_sessions
         SET consumed_at = @now
         WHERE state_token = @stateToken
           AND session_cookie_hash = @sessionCookieHash
@@ -180,9 +180,9 @@ export class SqliteOAuthFlowSessionRepository implements IOAuthFlowSessionReposi
     return denyTx();
   }
 
-  async findSession(stateToken: string): Promise<OAuthFlowSessionRow | null> {
+  async findSession(stateToken: string): Promise<OAuthVaultFlowSessionRow | null> {
     const rawDb = this.sqlite;
-    const stmt = rawDb.prepare('SELECT * FROM oauth_flow_sessions WHERE state_token = ?');
+    const stmt = rawDb.prepare('SELECT * FROM oauth_vault_flow_sessions WHERE state_token = ?');
     const row = stmt.get(stateToken) as any;
     if (!row) return null;
 

@@ -32,11 +32,35 @@ export interface IMediaTicketService {
 }
 
 /**
- * Sanitizes URLs for secure logging by masking sensitive query parameters (e.g. ticket)
+ * Sanitizes URLs for secure logging by masking sensitive query parameters (e.g. ticket, code, state, tokens)
  */
 export function sanitizeLogUrl(url: string | undefined): string {
   if (!url || typeof url !== 'string') return '';
-  return url.replace(/([?&]ticket=)[^&]+/gi, '$1[REDACTED]');
+  try {
+    // 1. Redact standard query parameters
+    let sanitized = url
+      .replace(/([?&](?:ticket|code|state|access_token|refresh_token|secret)=)[^&]*/gi, '$1[REDACTED]')
+      .replace(/([?&](?:ticket|code|state|access_token|refresh_token|secret)(?:%3D|%3d))[^&]*/gi, '$1[REDACTED]');
+
+    // 2. Protect against percent-encoded parameter names (e.g., %63%6f%64%65 = code)
+    if (/%[0-9a-fA-F]{2}/.test(sanitized)) {
+      try {
+        const decoded = decodeURIComponent(sanitized);
+        if (/([?&](?:ticket|code|state|access_token|refresh_token|secret)=)[^&]*/i.test(decoded)) {
+          sanitized = sanitized.replace(
+            /([?&](?:%63%6f%64%65|%73%74%61%74%65|%74%69%63%6b%65%74|%61%63%63%65%73%73%5f%74%6f%6b%65%6e|%72%65%66%72%65%73%68%5f%74%6f%6b%65%6e|%73%65%63%72%65%74)=)[^&]*/gi,
+            '$1[REDACTED]'
+          );
+        }
+      } catch {
+        // In case of malformed percent-encoding, aggressively mask key-like tokens
+        sanitized = sanitized.replace(/(code|state|ticket)=[^&]*/gi, '$1=[REDACTED]');
+      }
+    }
+    return sanitized;
+  } catch {
+    return '[MALFORMED_URL_REDACTED]';
+  }
 }
 
 /**

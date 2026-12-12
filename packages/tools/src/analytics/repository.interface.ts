@@ -22,7 +22,11 @@ export interface MeasurementFilterOptions {
 }
 
 export interface IMeasurementRepository {
-  recordObservation(input: CreateMeasurementObservationInput & { id?: string; idempotencyKey?: string }): Promise<MeasurementObservation>;
+  recordObservation(
+    input: CreateMeasurementObservationInput & { id?: string; idempotencyKey?: string },
+    workerFencing?: any,
+    testHooks?: any
+  ): Promise<MeasurementObservation>;
   getById(id: string): Promise<MeasurementObservation | null>;
   getByIdempotencyKey(key: string): Promise<MeasurementObservation | null>;
   listByActionId(actionId: string): Promise<MeasurementObservation[]>;
@@ -47,7 +51,11 @@ export interface IExperimentRepository {
 }
 
 export interface IPerformanceEvaluationRepository {
-  saveEvaluation(input: CreatePerformanceEvaluationInput & { id?: string }): Promise<PerformanceEvaluation>;
+  saveEvaluation(
+    input: CreatePerformanceEvaluationInput & { id?: string },
+    workerFencing?: any,
+    testHooks?: any
+  ): Promise<PerformanceEvaluation>;
   getById(id: string): Promise<PerformanceEvaluation | null>;
   listByActionId(actionId: string): Promise<PerformanceEvaluation[]>;
   listByStrategyId(strategyId: string): Promise<PerformanceEvaluation[]>;

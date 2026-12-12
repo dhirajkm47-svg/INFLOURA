@@ -9,38 +9,94 @@ import type {
   CreateApprovalAuditEntryInput,
   ApprovalActorType,
 } from '@infloura/schemas';
+import type Database from 'better-sqlite3';
 import type {
   IApprovalRepository,
   ApprovalFilterOptions,
 } from '../interfaces/approval.interface.js';
-import type { InflouraDatabase } from '../client.js';
+import type { DatabaseInstance, InflouraDatabase } from '../client.js';
+import type { WorkerFencingContext, WriterTestHooks } from '../interfaces/cycle.interface.js';
+import { assertWorkerFencingValid } from './fencing-assertions.js';
 import * as schema from '../schema/index.js';
 
 export class SqliteApprovalRepository implements IApprovalRepository {
-  constructor(private readonly db: InflouraDatabase) {}
+  private readonly db: InflouraDatabase;
+  private readonly sqlite: Database.Database;
 
-  async create(input: CreateApprovalRequestInput & { id?: string }): Promise<ApprovalRequest> {
+  constructor(dbOrInstance: InflouraDatabase | DatabaseInstance) {
+    if ('sqlite' in dbOrInstance && 'db' in dbOrInstance) {
+      this.db = dbOrInstance.db;
+      this.sqlite = dbOrInstance.sqlite;
+    } else {
+      this.db = dbOrInstance as InflouraDatabase;
+      this.sqlite = (dbOrInstance as any).session?.client ?? (dbOrInstance as any).$client;
+    }
+  }
+
+  async create(
+    input: CreateApprovalRequestInput & { id?: string },
+    workerFencing?: WorkerFencingContext,
+    testHooks?: WriterTestHooks
+  ): Promise<ApprovalRequest> {
+    if (testHooks?.beforeTransactionEntry) {
+      await testHooks.beforeTransactionEntry();
+    }
+
     const id = input.id || `appr_${crypto.randomUUID()}`;
-    const now = new Date().toISOString();
 
-    const newRecord: schema.InsertApprovalRequestRow = {
-      id,
-      draftId: input.draftId,
-      actionType: input.actionType,
-      payload: input.payload,
-      payloadHash: input.payloadHash,
-      status: input.status,
-      reviewerFeedback: input.reviewerFeedback || null,
-      approvedBy: input.approvedBy || null,
-      approvedAt: input.approvedAt || null,
-      expiresAt: input.expiresAt || null,
-      createdAt: now,
-      updatedAt: now,
-    };
+    const createTx = this.sqlite.transaction(() => {
+      const now = new Date().toISOString();
 
-    await this.db.insert(schema.approvalRequests).values(newRecord);
+      if (workerFencing) {
+        assertWorkerFencingValid(this.sqlite, workerFencing, now);
+      }
 
-    return this.mapToDomain(newRecord);
+      const newRecord: schema.InsertApprovalRequestRow = {
+        id,
+        draftId: input.draftId,
+        actionType: input.actionType,
+        payload: input.payload,
+        payloadHash: input.payloadHash,
+        status: input.status,
+        reviewerFeedback: input.reviewerFeedback || null,
+        approvedBy: input.approvedBy || null,
+        approvedAt: input.approvedAt || null,
+        expiresAt: input.expiresAt || null,
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      const stmt = this.sqlite.prepare(`
+        INSERT INTO approval_requests (
+          id, draft_id, action_type, payload, payload_hash, status,
+          reviewer_feedback, approved_by, approved_at, expires_at,
+          created_at, updated_at
+        ) VALUES (
+          ?, ?, ?, ?, ?, ?,
+          ?, ?, ?, ?,
+          ?, ?
+        )
+      `);
+
+      stmt.run(
+        newRecord.id,
+        newRecord.draftId,
+        newRecord.actionType,
+        typeof newRecord.payload === 'string' ? newRecord.payload : JSON.stringify(newRecord.payload),
+        newRecord.payloadHash,
+        newRecord.status,
+        newRecord.reviewerFeedback,
+        newRecord.approvedBy,
+        newRecord.approvedAt,
+        newRecord.expiresAt,
+        now,
+        now
+      );
+
+      return this.mapToDomain(newRecord);
+    });
+
+    return createTx.immediate();
   }
 
   async getById(id: string): Promise<ApprovalRequest | null> {

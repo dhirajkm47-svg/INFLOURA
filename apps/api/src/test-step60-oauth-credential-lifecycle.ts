@@ -50,7 +50,7 @@ export async function runOAuthCredentialLifecycleTests(): Promise<void> {
 
   // Dynamic row snapshot helper to verify byte-for-byte immutability across all columns
   function captureFullCredentialRow(sqlite: SqliteDatabase, credId: string): Record<string, unknown> {
-    const row = sqlite.prepare('SELECT * FROM oauth_credentials WHERE id = ?').get(credId) as Record<string, unknown>;
+    const row = sqlite.prepare('SELECT * FROM oauth_vault_credentials WHERE id = ?').get(credId) as Record<string, unknown>;
     assert.ok(row, `Credential row ${credId} must exist for snapshot`);
     return JSON.parse(JSON.stringify(row));
   }
@@ -755,7 +755,7 @@ export async function runOAuthCredentialLifecycleTests(): Promise<void> {
 
   let jobG5Id: string;
 
-  // 23. Disconnecting YouTube enqueues durable job in oauth_revocation_jobs with status PENDING
+  // 23. Disconnecting YouTube enqueues durable job in oauth_vault_revocation_jobs with status PENDING
   {
     const cred = await credentialRepo.upsertCredentialWithPreservation({
       workspaceId: 'ws_g5',
@@ -799,7 +799,7 @@ export async function runOAuthCredentialLifecycleTests(): Promise<void> {
     assert.strictEqual(job.status, 'PENDING');
     assert.strictEqual(job.attempts, 0);
     assertionsPassed += 2;
-    console.log('  ✓ Test 23: Disconnecting YouTube enqueues durable job in oauth_revocation_jobs');
+    console.log('  ✓ Test 23: Disconnecting YouTube enqueues durable job in oauth_vault_revocation_jobs');
   }
 
   // 24. Worker atomic claim transitions job to CLAIMED with lease_token = 1 and 60s expiry
@@ -826,7 +826,7 @@ export async function runOAuthCredentialLifecycleTests(): Promise<void> {
   {
     // Simulate reclamation by setting lease_token = 2 and new owner
     sqliteDb.prepare(`
-      UPDATE oauth_revocation_jobs
+      UPDATE oauth_vault_revocation_jobs
       SET lease_owner = 'worker_reclaimed', lease_token = 2
       WHERE id = ?
     `).run(jobG5Id);
@@ -860,7 +860,7 @@ export async function runOAuthCredentialLifecycleTests(): Promise<void> {
   {
     // Reset job to CLAIMED with valid lease
     sqliteDb.prepare(`
-      UPDATE oauth_revocation_jobs
+      UPDATE oauth_vault_revocation_jobs
       SET status = 'CLAIMED', lease_owner = 'worker_valid', lease_token = 3, lease_expires_at = ?
       WHERE id = ?
     `).run(new Date(currentSimulatedTime.getTime() + 60_000).toISOString(), jobG5Id);
@@ -961,7 +961,7 @@ export async function runOAuthCredentialLifecycleTests(): Promise<void> {
   {
     // Force job into CLAIMED status with expired lease
     sqliteDb.prepare(`
-      UPDATE oauth_revocation_jobs
+      UPDATE oauth_vault_revocation_jobs
       SET status = 'CLAIMED', lease_owner = 'crashed_worker', lease_expires_at = ?
       WHERE id = ?
     `).run(new Date(currentSimulatedTime.getTime() - 1000).toISOString(), jobG6Id);
@@ -980,7 +980,7 @@ export async function runOAuthCredentialLifecycleTests(): Promise<void> {
   {
     // Set attempts to 4
     sqliteDb.prepare(`
-      UPDATE oauth_revocation_jobs
+      UPDATE oauth_vault_revocation_jobs
       SET attempts = 4, status = 'PENDING', next_retry_at = ?
       WHERE id = ?
     `).run(clockFn(), jobG6Id);
@@ -1269,7 +1269,7 @@ export async function runOAuthCredentialLifecycleTests(): Promise<void> {
     await revocationJobRepo.retryJob(claimedDummy, 'worker_38d', clockFn(), 'Simulated retry');
     const snapshotAfter = captureFullCredentialRow(sqliteDb, cred.id);
     assert.deepStrictEqual(snapshotAfter, snapshotBefore);
-    sqliteDb.prepare('DELETE FROM oauth_revocation_jobs WHERE id = ?').run(claimedDummy.id);
+    sqliteDb.prepare('DELETE FROM oauth_vault_revocation_jobs WHERE id = ?').run(claimedDummy.id);
     assertionsPassed++;
     console.log('  ✓ Test 38D: Retry mutation cannot modify active credential');
   }
@@ -1299,7 +1299,7 @@ export async function runOAuthCredentialLifecycleTests(): Promise<void> {
 
     const jobAfter = (await revocationJobRepo.findById(claimedDummy.id))!;
     assert.ok(jobAfter.lastError?.includes('[RECONNECTED_CREDENTIAL_PRESERVED]'));
-    sqliteDb.prepare('DELETE FROM oauth_revocation_jobs WHERE id = ?').run(claimedDummy.id);
+    sqliteDb.prepare('DELETE FROM oauth_vault_revocation_jobs WHERE id = ?').run(claimedDummy.id);
     assertionsPassed += 2;
     console.log('  ✓ Test 38E: Terminal failure cannot modify active credential and annotates job audit');
   }
@@ -1489,7 +1489,7 @@ export async function runOAuthCredentialLifecycleTests(): Promise<void> {
     });
 
     // Manually force status to EXPIRED
-    sqliteDb.prepare("UPDATE oauth_credentials SET status = 'EXPIRED' WHERE id = ?").run(cred.id);
+    sqliteDb.prepare("UPDATE oauth_vault_credentials SET status = 'EXPIRED' WHERE id = ?").run(cred.id);
 
     const jobAad = buildRevocationJobTokenAad({
       workspaceId: 'ws_g7_e',
@@ -1710,6 +1710,7 @@ export async function runOAuthCredentialLifecycleTests(): Promise<void> {
         credentialRepo,
         revocationJobRepo,
         vaultCipher: cipherV1,
+        allowStep5dPlatformOverlap: true,
       }),
       { prefix: '/v1' }
     );
@@ -1745,6 +1746,7 @@ export async function runOAuthCredentialLifecycleTests(): Promise<void> {
         credentialRepo,
         revocationJobRepo,
         vaultCipher: cipherV1,
+        allowStep5dPlatformOverlap: true,
       }),
       { prefix: '/v1' }
     );
@@ -1781,6 +1783,7 @@ export async function runOAuthCredentialLifecycleTests(): Promise<void> {
         credentialRepo,
         revocationJobRepo,
         vaultCipher: cipherV1,
+        allowStep5dPlatformOverlap: true,
       }),
       { prefix: '/v1' }
     );
@@ -1809,6 +1812,7 @@ export async function runOAuthCredentialLifecycleTests(): Promise<void> {
         credentialRepo,
         revocationJobRepo,
         vaultCipher: cipherV1,
+        allowStep5dPlatformOverlap: true,
       }),
       { prefix: '/v1' }
     );

@@ -9,6 +9,7 @@ export const draftsApi = {
   async renderReel(id: string): Promise<ContentDraft> {
     return request<ContentDraft>(`/content-drafts/${id}/render-reel`, {
       method: 'POST',
+      body: JSON.stringify({}),
     });
   },
 };

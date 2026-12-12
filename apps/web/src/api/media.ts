@@ -15,6 +15,7 @@ export const mediaApi = {
   async getStreamingTicket(filename: string): Promise<MediaTicketResponse> {
     return request<MediaTicketResponse>(`/media/reels/${encodeURIComponent(filename)}/ticket`, {
       method: 'POST',
+      body: JSON.stringify({}),
     });
   },
 };

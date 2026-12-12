@@ -5,16 +5,16 @@ import {
   VaultCipher,
   buildVaultTokenAad,
   buildPkceVerifierAad,
-  AuthenticationTagMismatchError,
+  OAuthVaultAuthenticationTagMismatchError,
   zeroBuffer,
   OAuthVaultService,
   validateExactOAuthState,
-  InvalidOAuthStateError,
+  OAuthVaultInvalidStateError,
   MissingOrInvalidTransactionCookieError,
   OAuthSecurityBreachError,
   OAuthProviderPayloadError,
-  YouTubeOAuthClient,
-  LinkedInOAuthClient,
+  OAuthVaultYouTubeClient,
+  OAuthVaultLinkedInClient,
   InstagramOAuthClient,
   type IOAuthProviderClient,
 } from '@infloura/tools';
@@ -129,7 +129,7 @@ export async function runOAuthFlowAndTokenExchangeTests(): Promise<{
     const validState = crypto.randomBytes(32).toString('base64url');
     assert.throws(
       () => validateExactOAuthState(` ${validState.slice(1)}`),
-      InvalidOAuthStateError
+      OAuthVaultInvalidStateError
     );
     assertionsPassed++;
     console.log('  ✓ Test 2: Leading whitespace rejected immediately');
@@ -140,7 +140,7 @@ export async function runOAuthFlowAndTokenExchangeTests(): Promise<{
     const validState = crypto.randomBytes(32).toString('base64url');
     assert.throws(
       () => validateExactOAuthState(`${validState.slice(0, 42)} `),
-      InvalidOAuthStateError
+      OAuthVaultInvalidStateError
     );
     assertionsPassed++;
     console.log('  ✓ Test 3: Trailing whitespace rejected immediately');
@@ -148,22 +148,22 @@ export async function runOAuthFlowAndTokenExchangeTests(): Promise<{
 
   // 4. Invalid length rejected (length 42 and 44)
   {
-    assert.throws(() => validateExactOAuthState('a'.repeat(42)), InvalidOAuthStateError);
-    assert.throws(() => validateExactOAuthState('a'.repeat(44)), InvalidOAuthStateError);
+    assert.throws(() => validateExactOAuthState('a'.repeat(42)), OAuthVaultInvalidStateError);
+    assert.throws(() => validateExactOAuthState('a'.repeat(44)), OAuthVaultInvalidStateError);
     assertionsPassed++;
     console.log('  ✓ Test 4: Invalid state lengths (42, 44) strictly rejected');
   }
 
   // 5. Duplicate query parameter array rejected
   {
-    assert.throws(() => validateExactOAuthState(['state1', 'state2'] as any), InvalidOAuthStateError);
+    assert.throws(() => validateExactOAuthState(['state1', 'state2'] as any), OAuthVaultInvalidStateError);
     assertionsPassed++;
     console.log('  ✓ Test 5: Duplicate query parameter arrays strictly rejected');
   }
 
   // 6. Oversized 10KB payload rejected before cookie or database access
   {
-    assert.throws(() => validateExactOAuthState('a'.repeat(10000)), InvalidOAuthStateError);
+    assert.throws(() => validateExactOAuthState('a'.repeat(10000)), OAuthVaultInvalidStateError);
     assertionsPassed++;
     console.log('  ✓ Test 6: 10KB oversized state rejected before cookie or DB access');
   }
@@ -234,7 +234,7 @@ export async function runOAuthFlowAndTokenExchangeTests(): Promise<{
   // 9. Concurrent race test: 2 parallel requests when count=4 -> exactly 1 succeeds
   {
     // Purge operator_1's sessions
-    sqliteDb.exec("DELETE FROM oauth_flow_sessions WHERE workspace_id = 'ws_race'");
+    sqliteDb.exec("DELETE FROM oauth_vault_flow_sessions WHERE workspace_id = 'ws_race'");
     // Insert 4 sessions
     for (let i = 1; i <= 4; i++) {
       flowSessionRepo.createSessionWithAtomicQuota({
@@ -288,7 +288,7 @@ export async function runOAuthFlowAndTokenExchangeTests(): Promise<{
 
     assert.equal(succeeded, 1);
     assert.equal(failedQuota, 1);
-    const countRow = sqliteDb.prepare("SELECT COUNT(*) as count FROM oauth_flow_sessions WHERE workspace_id = 'ws_race'").get() as any;
+    const countRow = sqliteDb.prepare("SELECT COUNT(*) as count FROM oauth_vault_flow_sessions WHERE workspace_id = 'ws_race'").get() as any;
     assert.equal(countRow.count, 5); // Exactly 5, never 6
     assertionsPassed++;
     console.log('  ✓ Test 9: Concurrency race test verified: quota limits exactly at 5, never 6');
@@ -314,7 +314,7 @@ export async function runOAuthFlowAndTokenExchangeTests(): Promise<{
       now: futureTime,
     });
 
-    const activeRows = sqliteDb.prepare("SELECT COUNT(*) as count FROM oauth_flow_sessions WHERE workspace_id = 'ws_race'").get() as any;
+    const activeRows = sqliteDb.prepare("SELECT COUNT(*) as count FROM oauth_vault_flow_sessions WHERE workspace_id = 'ws_race'").get() as any;
     assert.equal(activeRows.count, 1); // 4 expired were purged, leaving the 1 new active
     assertionsPassed++;
     console.log('  ✓ Test 10: Scoped cleanup correctly purged expired sessions on initiation');
@@ -702,7 +702,7 @@ export async function runOAuthFlowAndTokenExchangeTests(): Promise<{
     console.log('  ✓ Test 23: PKCE verifier encrypted and decrypted cleanly with canonical AAD');
   }
 
-  // 24. Tampered verifier ciphertext throws AuthenticationTagMismatchError
+  // 24. Tampered verifier ciphertext throws OAuthVaultAuthenticationTagMismatchError
   {
     const aad = buildPkceVerifierAad({
       workspaceId: 'ws_pkce',
@@ -715,12 +715,12 @@ export async function runOAuthFlowAndTokenExchangeTests(): Promise<{
     const bundle = cipherV1.encrypt('secret_value', aad, 1);
     // Tamper ciphertext
     const tampered = { ...bundle, ciphertext: Buffer.from('tampered').toString('base64') };
-    assert.throws(() => cipherV1.decrypt(tampered, aad), AuthenticationTagMismatchError);
+    assert.throws(() => cipherV1.decrypt(tampered, aad), OAuthVaultAuthenticationTagMismatchError);
     assertionsPassed++;
-    console.log('  ✓ Test 24: Tampered PKCE ciphertext throws AuthenticationTagMismatchError');
+    console.log('  ✓ Test 24: Tampered PKCE ciphertext throws OAuthVaultAuthenticationTagMismatchError');
   }
 
-  // 25. Cross-tenant verifier transplant throws AuthenticationTagMismatchError
+  // 25. Cross-tenant verifier transplant throws OAuthVaultAuthenticationTagMismatchError
   {
     const aadOrig = buildPkceVerifierAad({
       workspaceId: 'ws_tenant_1',
@@ -740,7 +740,7 @@ export async function runOAuthFlowAndTokenExchangeTests(): Promise<{
       keyVersion: 1,
     });
 
-    assert.throws(() => cipherV1.decrypt(bundle, aadTransplant), AuthenticationTagMismatchError);
+    assert.throws(() => cipherV1.decrypt(bundle, aadTransplant), OAuthVaultAuthenticationTagMismatchError);
     assertionsPassed++;
     console.log('  ✓ Test 25: Cross-tenant PKCE verifier transplant fails authentication tag check');
   }
@@ -757,7 +757,7 @@ export async function runOAuthFlowAndTokenExchangeTests(): Promise<{
     });
 
     // Directly tamper encrypted_code_verifier in SQLite
-    sqliteDb.prepare("UPDATE oauth_flow_sessions SET encrypted_code_verifier = 'dGFtcGVyZWQ=' WHERE state_token = ?").run(flowTamper.stateToken);
+    sqliteDb.prepare("UPDATE oauth_vault_flow_sessions SET encrypted_code_verifier = 'dGFtcGVyZWQ=' WHERE state_token = ?").run(flowTamper.stateToken);
 
     await assert.rejects(
       async () => {
@@ -772,7 +772,7 @@ export async function runOAuthFlowAndTokenExchangeTests(): Promise<{
           now: fixedNow,
         });
       },
-      AuthenticationTagMismatchError
+      OAuthVaultAuthenticationTagMismatchError
     );
 
     // Verify credential was never persisted
@@ -789,7 +789,7 @@ export async function runOAuthFlowAndTokenExchangeTests(): Promise<{
 
   // 27. YouTube client least-privilege scope: youtube.readonly
   {
-    const ytClient = new YouTubeOAuthClient();
+    const ytClient = new OAuthVaultYouTubeClient();
     const authUrl = ytClient.getAuthorizationUrl({
       clientId: 'yt_cid',
       redirectUri: 'http://localhost/cb',
@@ -803,7 +803,7 @@ export async function runOAuthFlowAndTokenExchangeTests(): Promise<{
 
   // 28. LinkedIn client least-privilege scopes: openid profile
   {
-    const liClient = new LinkedInOAuthClient();
+    const liClient = new OAuthVaultLinkedInClient();
     const authUrl = liClient.getAuthorizationUrl({
       clientId: 'li_cid',
       redirectUri: 'http://localhost/cb',
@@ -827,7 +827,7 @@ export async function runOAuthFlowAndTokenExchangeTests(): Promise<{
       }),
     }) as any;
 
-    const liClient = new LinkedInOAuthClient(mockLiFetch);
+    const liClient = new OAuthVaultLinkedInClient(mockLiFetch);
     const tokens = await liClient.exchangeCodeForTokens({
       clientId: 'c',
       clientSecret: 's',
@@ -1093,8 +1093,8 @@ export async function runOAuthFlowAndTokenExchangeTests(): Promise<{
 
     const tables = testFreshDb.prepare("SELECT name FROM sqlite_master WHERE type='table'").all() as any[];
     const names = tables.map((t) => t.name);
-    assert.ok(names.includes('oauth_credentials'));
-    assert.ok(names.includes('oauth_flow_sessions'));
+    assert.ok(names.includes('oauth_vault_credentials'));
+    assert.ok(names.includes('oauth_vault_flow_sessions'));
     assertionsPassed++;
     console.log('  ✓ Test 39: Fresh database initialization sets PRAGMA user_version >= 59 and creates all tables');
   }
@@ -1132,7 +1132,7 @@ export async function runOAuthFlowAndTokenExchangeTests(): Promise<{
     // Run initializeSchema on older database
     initializeSchema(testOldDb);
 
-    const upgradedCols = testOldDb.prepare('PRAGMA table_info(oauth_credentials)').all() as any[];
+    const upgradedCols = testOldDb.prepare('PRAGMA table_info(oauth_vault_credentials)').all() as any[];
     const colNames = upgradedCols.map((c) => c.name);
     assert.ok(colNames.includes('lease_owner'));
     assert.ok(colNames.includes('lease_expires_at'));
@@ -1174,6 +1174,7 @@ export async function runOAuthFlowAndTokenExchangeTests(): Promise<{
       oauthVaultService: vaultService,
       workspaceAuthService,
       authenticator: mockAdminAuthenticator,
+      allowStep5dPlatformOverlap: true,
       clientCredentials: {
         YOUTUBE: { clientId: 'yt_mock_cid', clientSecret: 'yt_mock_csec' },
       },
@@ -1250,6 +1251,7 @@ export async function runOAuthFlowAndTokenExchangeTests(): Promise<{
         oauthVaultService: vaultService,
         workspaceAuthService,
         authenticator: mockViewerAuthenticator,
+        allowStep5dPlatformOverlap: true,
       })
     );
 

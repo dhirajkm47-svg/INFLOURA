@@ -1,131 +1,364 @@
-import React from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
-  Activity,
-  CheckCircle2,
-  Cpu,
-  Database,
-  Layers,
-  Sparkles,
-  Sliders,
+  Bell,
+  Hexagon,
   Plus,
+  Menu,
+  X,
 } from 'lucide-react';
-import { Badge } from '../common/Badge.js';
+import { Button } from '../common/Button.js';
+import { Badge, type BadgeVariant } from '../common/Badge.js';
+import {
+  CommandSidebar,
+  SIDEBAR_NAV_ITEMS,
+  type SidebarNavId,
+  type SidebarNavItem,
+} from './CommandSidebar.js';
 
-export type NavTab = 'runs' | 'approvals' | 'intelligence' | 'optimization' | 'system';
+export type NavTab = 'runs' | 'video-studio' | 'approvals' | 'intelligence' | 'optimization' | 'system';
+export type ApiHealthState = 'checking' | 'online' | 'offline';
+export const DESKTOP_BREAKPOINT_MEDIA_QUERY = '(min-width: 768px)';
 
-interface NavbarProps {
+export function registerDesktopBreakpointListener(
+  matchMediaFn: ((query: string) => MediaQueryList) | undefined,
+  onDesktopCrossed: () => void
+): () => void {
+  if (!matchMediaFn) return () => {};
+  const mediaQuery = matchMediaFn(DESKTOP_BREAKPOINT_MEDIA_QUERY);
+
+  const handleChange = (matches: boolean) => {
+    if (matches) {
+      onDesktopCrossed();
+    }
+  };
+
+  if (mediaQuery.matches) {
+    handleChange(true);
+  }
+
+  const onEvent = (event: MediaQueryListEvent) => {
+    handleChange(event.matches);
+  };
+
+  if (typeof mediaQuery.addEventListener === 'function') {
+    mediaQuery.addEventListener('change', onEvent);
+    return () => {
+      mediaQuery.removeEventListener('change', onEvent);
+    };
+  }
+
+  if (typeof mediaQuery.addListener === 'function') {
+    mediaQuery.addListener(onEvent);
+    return () => {
+      mediaQuery.removeListener(onEvent);
+    };
+  }
+
+  return () => {};
+}
+
+export interface NavItemConfig {
+  id: NavTab;
+  label: string;
+}
+
+export const COMMAND_CENTER_TABS: NavItemConfig[] = [
+  { id: 'runs', label: 'Agent Runs' },
+  { id: 'approvals', label: 'HITL Approvals' },
+  { id: 'intelligence', label: 'Market Intelligence' },
+  { id: 'optimization', label: 'Optimization & Policies' },
+  { id: 'system', label: 'System Health' },
+];
+
+export function resolveApiHealthPresentation(state: ApiHealthState): {
+  label: string;
+  operationalLabel: string;
+  variant: BadgeVariant;
+  pulse: boolean;
+} {
+  switch (state) {
+    case 'online':
+      return {
+        label: 'API ONLINE',
+        operationalLabel: 'All Systems Operational',
+        variant: 'emerald',
+        pulse: true,
+      };
+    case 'offline':
+      return {
+        label: 'API OFFLINE',
+        operationalLabel: 'System Degraded / Offline',
+        variant: 'rose',
+        pulse: false,
+      };
+    case 'checking':
+    default:
+      return {
+        label: 'CHECKING',
+        operationalLabel: 'Checking Telemetry',
+        variant: 'cyan',
+        pulse: false,
+      };
+  }
+}
+
+export interface NavbarProps {
   activeTab: NavTab;
+  activeSidebarId?: SidebarNavId | undefined;
   onSelectTab: (tab: NavTab) => void;
-  pendingApprovalsCount?: number;
-  isApiHealthy?: boolean;
+  onSelectSidebarItem?: ((item: SidebarNavItem) => void) | undefined;
+  pendingApprovalsCount?: number | undefined;
+  apiHealthState?: ApiHealthState | undefined;
   onOpenNewRunModal: () => void;
+  isReadOnly?: boolean | undefined;
 }
 
 export const Navbar: React.FC<NavbarProps> = ({
   activeTab,
+  activeSidebarId,
   onSelectTab,
+  onSelectSidebarItem,
   pendingApprovalsCount = 0,
-  isApiHealthy = true,
+  apiHealthState = 'checking',
   onOpenNewRunModal,
+  isReadOnly = false,
 }) => {
-  const tabs: Array<{ id: NavTab; label: string; icon: React.ReactNode; badge?: React.ReactNode }> = [
-    {
-      id: 'runs',
-      label: 'Agent Runs',
-      icon: <Activity className="w-4 h-4" />,
-    },
-    {
-      id: 'approvals',
-      label: 'HITL Approvals',
-      icon: <CheckCircle2 className="w-4 h-4" />,
-      badge: pendingApprovalsCount > 0 ? (
-        <span className="px-1.5 py-0.2 bg-amber-500 text-slate-950 font-mono text-[10px] font-bold rounded-full">
-          {pendingApprovalsCount}
-        </span>
-      ) : undefined,
-    },
-    {
-      id: 'intelligence',
-      label: 'Market Intelligence',
-      icon: <Sparkles className="w-4 h-4" />,
-    },
-    {
-      id: 'optimization',
-      label: 'Optimization & Policies',
-      icon: <Sliders className="w-4 h-4" />,
-    },
-    {
-      id: 'system',
-      label: 'System Health',
-      icon: <Cpu className="w-4 h-4" />,
-    },
-  ];
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const drawerCloseRef = useRef<HTMLButtonElement | null>(null);
+  const drawerRef = useRef<HTMLDivElement | null>(null);
+  const wasOpenRef = useRef(false);
+  const isMobileMenuOpenRef = useRef(false);
+  isMobileMenuOpenRef.current = mobileMenuOpen;
+
+  const healthMeta = resolveApiHealthPresentation(apiHealthState);
+  const resolvedSidebarId: SidebarNavId =
+    activeSidebarId ??
+    SIDEBAR_NAV_ITEMS.find((item) => item.targetTab === activeTab)?.id ??
+    'command-center';
+
+  const avatarInitials = 'PA';
+
+  const closeDrawer = useCallback(() => {
+    setMobileMenuOpen(false);
+  }, []);
+
+  const handleSelectSidebar = (item: SidebarNavItem) => {
+    if (onSelectSidebarItem) {
+      onSelectSidebarItem(item);
+    } else {
+      onSelectTab(item.targetTab);
+    }
+    setMobileMenuOpen(false);
+  };
+
+  useEffect(() => {
+    const matchMediaFn =
+      typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+        ? window.matchMedia.bind(window)
+        : undefined;
+
+    return registerDesktopBreakpointListener(matchMediaFn, () => {
+      if (!isMobileMenuOpenRef.current) return;
+      // Keep tablet access available; close drawer when crossing to desktop lg+
+      if (typeof window !== 'undefined' && window.innerWidth >= 1024) {
+        setMobileMenuOpen(false);
+      }
+    });
+  }, []);
+
+  useEffect(() => {
+    if (mobileMenuOpen) {
+      wasOpenRef.current = true;
+      const previousOverflow = document.body.style.overflow;
+      document.body.style.overflow = 'hidden';
+
+      const frame = window.requestAnimationFrame(() => {
+        drawerCloseRef.current?.focus();
+      });
+
+      const handleKeyDown = (e: KeyboardEvent) => {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          closeDrawer();
+          return;
+        }
+        if (e.key === 'Tab' && drawerRef.current) {
+          const focusables = Array.from(
+            drawerRef.current.querySelectorAll<HTMLElement>(
+              'a[href], button:not([disabled]), [tabindex]:not([tabindex="-1"])'
+            )
+          );
+          if (focusables.length === 0) return;
+          const first = focusables[0]!;
+          const last = focusables[focusables.length - 1]!;
+          if (e.shiftKey && document.activeElement === first) {
+            e.preventDefault();
+            last.focus();
+          } else if (!e.shiftKey && document.activeElement === last) {
+            e.preventDefault();
+            first.focus();
+          }
+        }
+      };
+
+      window.addEventListener('keydown', handleKeyDown);
+      return () => {
+        window.cancelAnimationFrame(frame);
+        document.body.style.overflow = previousOverflow;
+        window.removeEventListener('keydown', handleKeyDown);
+      };
+    } else if (wasOpenRef.current) {
+      wasOpenRef.current = false;
+      triggerRef.current?.focus();
+    }
+    return undefined;
+  }, [mobileMenuOpen, closeDrawer]);
 
   return (
-    <header className="sticky top-0 z-40 bg-slate-950/95 border-b border-slate-800 backdrop-blur-md">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <div className="flex items-center justify-between h-16">
-          {/* Brand */}
-          <div className="flex items-center gap-6">
-            <div className="flex items-center gap-2.5 cursor-pointer" onClick={() => onSelectTab('runs')}>
-              <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-cyan-500 to-blue-600 flex items-center justify-center shadow-md shadow-cyan-500/20">
-                <Layers className="w-4 h-4 text-slate-950" />
+    <header className="sticky top-0 z-40">
+      <div className="relative bg-gradient-to-b from-[#07142b]/95 via-[#050d1f]/90 to-[#040917]/88 border-b border-cyan-400/30 backdrop-blur-xl shadow-[0_10px_36px_rgba(6,182,212,0.16)]">
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-cyan-300/70 to-transparent"
+        />
+        <div className="max-w-[1600px] mx-auto px-4 sm:px-6">
+          <div className="flex items-center justify-between h-16 gap-3">
+            {/* Brand Lockup + Responsive Navigation Toggle */}
+            <div className="flex items-center gap-3 min-w-0">
+              <button
+                ref={triggerRef}
+                type="button"
+                onClick={() => setMobileMenuOpen((open) => !open)}
+                aria-expanded={mobileMenuOpen}
+                aria-controls="mobile-command-nav"
+                aria-label={mobileMenuOpen ? 'Close navigation menu' : 'Open navigation menu'}
+                className="lg:hidden inline-flex items-center justify-center p-2 rounded-lg border border-cyan-400/45 bg-slate-900/90 text-cyan-200 hover:border-cyan-300 hover:text-white transition-colors"
+              >
+                {mobileMenuOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onSelectTab('runs')}
+                className="flex items-center gap-3 text-left rounded-lg py-1 pr-2 hover:opacity-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/75 transition-opacity min-w-0"
+              >
+                <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-cyan-300 via-sky-500 to-violet-600 flex items-center justify-center shadow-[0_0_24px_rgba(34,211,238,0.55)] border border-cyan-200/40 flex-shrink-0">
+                  <Hexagon className="w-5 h-5 text-slate-950 stroke-[2.3]" />
+                </div>
+                <div className="min-w-0 overflow-hidden">
+                  <div className="font-bold text-base sm:text-lg tracking-[0.16em] text-white flex items-center gap-2 font-mono drop-shadow-[0_0_10px_rgba(34,211,238,0.35)]">
+                    <span className="truncate">INFLOURA</span>
+                    <span className="hidden xl:inline-block text-[10px] font-semibold uppercase tracking-widest px-2 py-0.5 bg-cyan-950/90 text-cyan-200 border border-cyan-400/50 rounded-full whitespace-nowrap shadow-[0_0_12px_rgba(34,211,238,0.25)]">
+                      COMMAND CENTER
+                    </span>
+                  </div>
+                  <p className="hidden lg:block text-[11px] text-cyan-200/80 truncate">
+                    AI-Powered Marketing Intelligence &amp; Execution
+                  </p>
+                </div>
+              </button>
+            </div>
+
+            {/* Right Status, Notification Bell & Cycle Trigger */}
+            <div className="flex items-center gap-2 sm:gap-3 flex-shrink-0">
+              <div className="hidden lg:flex items-center">
+                <Badge variant={healthMeta.variant} size="sm" pulse={healthMeta.pulse}>
+                  <span>{healthMeta.operationalLabel}</span>
+                </Badge>
               </div>
-              <div>
-                <span className="font-bold text-base tracking-wider text-slate-100 flex items-center gap-1.5 font-mono">
-                  INFLOURA
-                  <span className="text-[10px] font-normal uppercase tracking-widest px-1.5 py-0.5 bg-cyan-950 text-cyan-400 border border-cyan-800/80 rounded">
-                    AI Marketing Console
+
+              <button
+                type="button"
+                onClick={() => onSelectTab('approvals')}
+                aria-label={`Approval Center notifications (${pendingApprovalsCount} pending)`}
+                title={`${pendingApprovalsCount} pending HITL approval request(s)`}
+                className="relative p-2 rounded-xl border border-slate-700/80 bg-slate-900/85 text-slate-300 hover:text-cyan-200 hover:border-cyan-500/50 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/80"
+              >
+                <Bell className="w-4 h-4" />
+                {pendingApprovalsCount > 0 && (
+                  <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 bg-rose-500 text-white font-mono text-[10px] font-bold rounded-full flex items-center justify-center leading-none tabular-nums shadow-md shadow-rose-500/40">
+                    {pendingApprovalsCount}
                   </span>
-                </span>
-              </div>
+                )}
+              </button>
+
+              <div className="hidden sm:flex items-center rounded-full border border-cyan-400/30 bg-cyan-950/40 px-3 py-1 text-[10px] font-mono tracking-widest text-cyan-200">PUBLIC ACCESS</div>
+
+              <Button
+                variant="primary"
+                size="sm"
+                disabled={isReadOnly}
+                title={isReadOnly ? 'Public read-only mode' : undefined}
+                leftIcon={<Plus className="w-3.5 h-3.5" />}
+                onClick={onOpenNewRunModal}
+              >
+                <span className="hidden sm:inline">Start Cycle</span>
+                <span className="sm:hidden">Cycle</span>
+              </Button>
             </div>
-
-            {/* Nav Tabs */}
-            <nav className="hidden md:flex items-center space-x-1">
-              {tabs.map((tab) => {
-                const isActive = activeTab === tab.id;
-                return (
-                  <button
-                    key={tab.id}
-                    onClick={() => onSelectTab(tab.id)}
-                    className={`flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-medium transition-colors ${
-                      isActive
-                        ? 'bg-slate-800/90 text-cyan-400 border border-slate-700 shadow-sm'
-                        : 'text-slate-400 hover:text-slate-200 hover:bg-slate-900/60'
-                    }`}
-                  >
-                    {tab.icon}
-                    <span>{tab.label}</span>
-                    {tab.badge}
-                  </button>
-                );
-              })}
-            </nav>
-          </div>
-
-          {/* Right Action & Status */}
-          <div className="flex items-center gap-3">
-            {/* Live API Badge */}
-            <div className="hidden sm:flex items-center">
-              <Badge variant={isApiHealthy ? 'emerald' : 'rose'} size="sm" pulse={isApiHealthy}>
-                <Database className="w-3 h-3 mr-0.5" />
-                <span>{isApiHealthy ? 'API ONLINE' : 'API OFFLINE'}</span>
-              </Badge>
-            </div>
-
-            {/* Launch Cycle Button */}
-            <button
-              type="button"
-              className="inline-flex items-center justify-center gap-2 rounded-lg bg-cyan-400 text-slate-950 font-semibold px-3 py-2 text-xs hover:bg-cyan-300 transition-colors"
-              onClick={onOpenNewRunModal}
-            >
-              <Plus className="w-3.5 h-3.5" />
-              Start Cycle
-            </button>
           </div>
         </div>
       </div>
+
+      {/* Accessible Mobile & Tablet Navigation Drawer (< lg) */}
+      {mobileMenuOpen && (
+        <div className="lg:hidden fixed inset-0 z-50 flex hud-fade-in">
+          <div
+            aria-hidden="true"
+            className="fixed inset-0 bg-black/75 backdrop-blur-sm"
+            onClick={closeDrawer}
+          />
+          <div
+            ref={drawerRef}
+            id="mobile-command-nav"
+            role="dialog"
+            aria-modal="true"
+            aria-label="INFLOURA COMMAND CENTER Navigation"
+            className="relative z-10 w-80 max-w-[85vw] bg-hud-surface border-r border-cyan-500/35 h-full flex flex-col shadow-2xl shadow-black hud-panel-enter"
+          >
+            <div className="px-4 py-4 border-b border-slate-800 bg-slate-950/85 flex items-center justify-between gap-2">
+              <div>
+                <div className="font-mono font-bold text-sm tracking-wider text-slate-100">
+                  INFLOURA COMMAND CENTER
+                </div>
+                <div className="font-mono text-[10px] tracking-widest text-cyan-400 mt-0.5">
+                  PLAN • CREATE • APPROVE • EXECUTE
+                </div>
+              </div>
+              <button
+                ref={drawerCloseRef}
+                type="button"
+                onClick={closeDrawer}
+                aria-label="Close navigation menu"
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-slate-800 transition-colors"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="px-4 py-3 border-b border-slate-800/80 flex items-center justify-between">
+              <span className="text-[11px] font-mono text-slate-400">System Telemetry</span>
+              <Badge variant={healthMeta.variant} size="sm" pulse={healthMeta.pulse}>
+                <span>{healthMeta.label}</span>
+              </Badge>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-3">
+              <CommandSidebar
+                activeSidebarId={resolvedSidebarId}
+                pendingApprovalsCount={pendingApprovalsCount}
+                isReadOnly={isReadOnly}
+                onSelectItem={handleSelectSidebar}
+              />
+            </div>
+
+            <div className="p-4 border-t border-slate-800 bg-slate-950/85 space-y-2">
+              <div className="hidden sm:flex items-center rounded-full border border-cyan-400/30 bg-cyan-950/40 px-3 py-1 text-[10px] font-mono tracking-widest text-cyan-200">PUBLIC ACCESS</div>
+            </div>
+          </div>
+        </div>
+      )}
     </header>
   );
 };

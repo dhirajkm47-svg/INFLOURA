@@ -12,12 +12,21 @@ export interface PromptBuilderOutput {
  * - TRUSTED INSTRUCTIONS: brand voice, format rules, format constraints, verified product facts supplied via input.
  * - UNTRUSTED DATA: external trend snippets, research evidence, and third-party URLs.
  */
+function sanitizePromptText(text: string): string {
+  return text
+    .replace(/<<<.*?>>>/g, '')
+    .replace(/<\/?[a-zA-Z_]+>/g, '')
+    .replace(/---/g, ' - ')
+    .trim();
+}
+
 export function buildOllamaPrompt(input: ProviderGenerationInput): PromptBuilderOutput {
   const {
     strategy,
     contentType,
     variant,
     brandVoice,
+    audiencePersona,
     verifiedProductFacts,
     formatConstraints,
     revisionReason,
@@ -129,6 +138,24 @@ ${serializedVerifiedFacts.length > 0 ? serializedVerifiedFacts : '- InstaFlow is
     return `- "${ev.title}" (Source: ${ev.sourceUrl}, Domain: ${ev.domain}): "${ev.snippet}"`;
   }).join('\n');
 
+  let serializedPersona = '';
+  if (audiencePersona) {
+    const personaName = sanitizePromptText(audiencePersona.personaName);
+    const audienceKey = sanitizePromptText(audiencePersona.audienceKey);
+    const goals = (audiencePersona.primaryGoals || []).map(sanitizePromptText).filter(Boolean).join(', ');
+    const painPoints = (audiencePersona.painPoints || []).map(sanitizePromptText).filter(Boolean).join(', ');
+    const objections = (audiencePersona.commonObjections || []).map(sanitizePromptText).filter(Boolean).join(', ');
+    const exclusions = (audiencePersona.exclusions || []).map(sanitizePromptText).filter(Boolean).join(', ');
+
+    serializedPersona = `
+Target Persona Profile:
+- Persona Name: ${personaName} (${audienceKey})
+- Primary Goals: ${goals}
+- Pain Points: ${painPoints}
+- Objections: ${objections}
+- Exclusions (DO NOT USE OR MENTION): ${exclusions}`;
+  }
+
   const userPrompt = `<<<CONTENT_STRATEGY_BRIEF>>>
 Topic: ${strategy?.title || (brief ? brief.marketingObjective : 'Instagram DM Automation')}
 Target Audience: ${brief?.targetAudience || strategy?.targetAudience || 'Creators and digital founders'}
@@ -137,7 +164,7 @@ Positioning: ${strategy?.positioning || 'Time savings and conversion'}
 Key Message: ${strategy?.coreMessage?.keyTakeaway || (brief ? brief.productSummary : 'Automate Instagram DMs with official Meta APIs')}
 Recommended Hook Angle: ${strategy?.hookStrategy?.recommendedAngle || 'Problem-first curiosity hook'}
 CTA Intent: ${strategy?.ctaStrategy?.strategicIntent || brief?.marketingObjective || 'Deliver lead magnet upon keyword trigger'}
-${strategy?.ctaStrategy?.suggestedKeywordTrigger ? `Suggested Keyword Trigger: ${strategy.ctaStrategy.suggestedKeywordTrigger}\n` : ''}${revisionReason ? `Revision Requested by Reviewer: "${revisionReason}"\n` : ''}${
+${strategy?.ctaStrategy?.suggestedKeywordTrigger ? `Suggested Keyword Trigger: ${strategy.ctaStrategy.suggestedKeywordTrigger}\n` : ''}${serializedPersona}${revisionReason ? `\nRevision Requested by Reviewer: "${revisionReason}"\n` : ''}${
   input.protectedFields && input.protectedFields.length > 0
     ? `\n<<<USER_PROTECTED_FIELDS_DO_NOT_MODIFY>>>\nThe user has explicitly locked the following fields: ${input.protectedFields.join(', ')}. Keep their content exactly as specified in the reference below.\n`
     : ''
@@ -272,3 +299,5 @@ function getFormatSchemaTemplate(contentType: string): string {
   }`;
   }
 }
+
+export const buildCopywritingPrompt = buildOllamaPrompt;

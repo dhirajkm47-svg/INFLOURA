@@ -28,5 +28,7 @@ export * from './video-scene-plan.interface.js';
 export * from './video-quality-evaluation.interface.js';
 export * from './video-revision-proposal.interface.js';
 export * from './video-editing-orchestrator.interface.js';
-
+export * from './brand-memory.interface.js';
+export * from './knowledge-vault.interface.js';
+export * from './social.interface.js';
 

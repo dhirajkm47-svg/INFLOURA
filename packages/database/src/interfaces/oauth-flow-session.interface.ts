@@ -1,4 +1,4 @@
-import type { OAuthPlatform, OAuthFlowSessionRow } from '../schema/oauth.js';
+import type { OAuthPlatform, OAuthVaultFlowSessionRow } from '../schema/oauth.js';
 
 export class OAuthFlowQuotaExceededError extends Error {
   public readonly code = 'OAUTH_FLOW_QUOTA_EXCEEDED';
@@ -50,5 +50,5 @@ export interface IOAuthFlowSessionRepository {
   createSessionWithAtomicQuota(params: CreateFlowSessionParams): void;
   claimAndConsumeSession(params: ClaimFlowSessionParams): Promise<ClaimedFlowSession | null>;
   consumeSessionForDenial(params: ClaimFlowSessionParams): Promise<boolean>;
-  findSession(stateToken: string): Promise<OAuthFlowSessionRow | null>;
+  findSession(stateToken: string): Promise<OAuthVaultFlowSessionRow | null>;
 }

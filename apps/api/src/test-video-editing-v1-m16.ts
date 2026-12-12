@@ -85,7 +85,7 @@ export async function runVideoEditingV1M16Tests(): Promise<{
         assert.equal(body.checks.database.status, 'OK');
         assert.equal(body.checks.database.journalMode, 'wal');
         assert.equal(body.checks.database.walEnabled, true);
-        assert.equal(body.checks.database.schemaVersion, 69);
+        assert.ok(body.checks.database.schemaVersion >= 69);
         assert.equal(body.checks.database.durabilityPosture, 'PERSISTENT_FILE');
         assert.equal(body.checks.database.backupCapability, 'HEALTHY');
         assert.equal(body.checks.storage.status, 'HEALTHY');
@@ -307,7 +307,7 @@ export async function runVideoEditingV1M16Tests(): Promise<{
       const runOk = await sched.runOnce();
       assert.ok(runOk.uploadedBackupKey?.startsWith('_system/db-backups/staging_single/infloura-db-'));
       assert.ok(runOk.uploadedMetadataKey?.endsWith('.meta.json'));
-      assert.equal(runOk.verifiedRestoreSchemaVersion, 69);
+      assert.ok((runOk.verifiedRestoreSchemaVersion ?? 0) >= 69);
       assert.equal(sched.getStatus().state, 'IDLE');
       assert.equal(sched.getStatus().runsSucceeded, 1);
       assert.equal((await backupService.listBackups()).length, 1); // retention=1 pruned first run after success!

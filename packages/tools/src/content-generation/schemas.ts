@@ -9,8 +9,13 @@ import {
   ContentFormatSchema as DraftFormatSchema,
   ContentPlatformSchema as DraftPlatformSchema,
   RenderedMediaAssetSchema,
+  BrandVoiceConfigSchema,
+  BrandVoiceToneEnum,
+  AudiencePersonaSchema,
 } from '@infloura/schemas';
 import { TrendEvidenceReferenceSchema } from '../trend-intelligence/schemas.js';
+
+export { BrandVoiceConfigSchema, BrandVoiceToneEnum };
 
 /**
  * Controlled Content-Type Taxonomy
@@ -164,29 +169,6 @@ export const VerifiedProductFactSchema = z.object({
   complianceRule: z.string(),
 });
 
-/**
- * Brand Voice Configuration Schema
- */
-export const BrandVoiceConfigSchema = z.object({
-  tone: z.enum(['EMPOWERING_PRACTICAL', 'AUTHORITATIVE_EDUCATIONAL', 'CONVERSATIONAL_DIRECT']).default('EMPOWERING_PRACTICAL'),
-  targetReadingGradeLevel: z.number().min(4).max(14).default(7),
-  styleGuidelines: z.object({
-    useShortParagraphs: z.boolean().default(true),
-    avoidFluffAndBuzzwords: z.boolean().default(true),
-    leadWithProblemOrInsight: z.boolean().default(true),
-    emphasizeTimeSavingsAndSpeed: z.boolean().default(true),
-  }).default({}),
-  forbiddenWords: z.array(z.string()).default([
-    'revolutionary',
-    'game-changing',
-    '10x your sales overnight',
-    'guaranteed riches',
-    'secret hack',
-    'magic bullet',
-    'guaranteed',
-    '100% success',
-  ]),
-});
 
 /**
  * Format Constraints Schema
@@ -271,6 +253,7 @@ export const ProtectedContentFieldSchema = z.enum([
 export const ContentGenerationInputSchema = z.object({
   strategy: ContentStrategySchema,
   brandVoice: BrandVoiceConfigSchema.default({}),
+  audiencePersona: AudiencePersonaSchema.optional(),
   verifiedProductFacts: z.array(VerifiedProductFactSchema).optional(),
   formatConstraints: FormatConstraintConfigSchema.default({}),
   requestedVariant: z.enum(['DIRECT', 'EDUCATIONAL', 'STORYTELLING']).default('DIRECT'),

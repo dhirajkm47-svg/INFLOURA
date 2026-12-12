@@ -165,15 +165,19 @@ export class ExecutionGateway {
     };
 
     try {
-      const newEvent = await this.outboxRepo.enqueue({
-        id: actionId,
-        eventType: 'EXECUTE_MARKETING_ACTION',
-        idempotencyKey,
-        payload: actionPayload as unknown as Record<string, unknown>,
-        status: 'PENDING',
-        retryCount: 0,
-        maxRetries: 5,
-      });
+      const newEvent = await this.outboxRepo.enqueue(
+        {
+          id: actionId,
+          eventType: 'EXECUTE_MARKETING_ACTION',
+          idempotencyKey,
+          payload: actionPayload as unknown as Record<string, unknown>,
+          status: 'PENDING',
+          retryCount: 0,
+          maxRetries: 5,
+        },
+        input.workerFencing,
+        input.testHooks
+      );
 
       return {
         actionId,

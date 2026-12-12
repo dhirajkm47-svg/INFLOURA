@@ -20,6 +20,8 @@ import {
   AgentSelfApprovalExecutionError,
   AdapterNotFoundError,
 } from './index.js';
+import { InstagramExecutionAdapter } from './instagram/instagram-adapter.js';
+import { MockInstaFlowClient } from '../instaflow/mock-client.js';
 
 /**
  * Deterministic Test Suite for Step 15: Execution & Action Gateway / Durable Outbox
@@ -30,7 +32,7 @@ export async function runExecutionGatewayTests(): Promise<{
   totalTests: number;
 }> {
   let testsPassed = 0;
-  const totalTests = 20;
+  const totalTests = 22;
 
   // Initialize In-Memory repositories
   const approvalRepo = new InMemoryApprovalRepository();
@@ -405,15 +407,17 @@ export async function runExecutionGatewayTests(): Promise<{
     channel: 'INSTAGRAM',
   });
 
-  // Set lease that expired in the past
-  const job14 = await outboxRepo.getById(enqueue14.actionId);
-  if (!job14) throw new Error('Test 14 Failed: Event not found');
-  const payload14 = job14.payload as any;
-  payload14.lease = {
-    ownerId: 'dead_worker_999',
-    expiresAt: new Date(Date.now() - 10000).toISOString(), // expired 10s ago
-  };
-  await outboxRepo.updateEvent(enqueue14.actionId, { payload: payload14 });
+  // Simulate dead worker claiming with short lease that expires
+  const deadWorker = new ExecutionWorker(outboxRepo, registry, {
+    workerId: 'dead_worker_999',
+    leaseDurationMs: 10,
+    approvalRepo,
+  });
+  const deadClaim = await deadWorker.claimEligibleJob();
+  if (!deadClaim || deadClaim.id !== enqueue14.actionId) {
+    throw new Error('Test 14 Failed: Dead worker failed to claim initial job');
+  }
+  await new Promise((resolve) => setTimeout(resolve, 25));
 
   // Worker 2 should be able to recover and claim the expired job
   const recoveredJob14 = await worker2.claimEligibleJob();
@@ -498,6 +502,93 @@ export async function runExecutionGatewayTests(): Promise<{
     throw new Error(`Test 20 Failed: Expected 19 previous tests passed, got ${testsPassed}`);
   }
   testsPassed++; // 20
+
+  // 21. ExecutionWorker marks unregistered channels DEAD_LETTER immediately without unhandled throw
+  {
+    const unsupportedDraftRes = await genEngine.generate({ strategy: mockStrategyReel });
+    const unsupportedReq = await approvalService.createApprovalRequest({ content: unsupportedDraftRes.content });
+    await approvalService.submitDecision(
+      {
+        approvalId: unsupportedReq.id,
+        decision: 'APPROVED',
+        reviewerId: humanIdentity.subject,
+        expectedPayloadHash: unsupportedReq.payloadHash,
+      },
+      humanIdentity
+    );
+    const unsupportedEnqueue = await gateway.enqueueAction({
+      approvalId: unsupportedReq.id,
+      contentId: unsupportedDraftRes.content.id,
+      contentVersion: unsupportedDraftRes.content.version,
+      actionType: 'PUBLISH_SOCIAL_POST',
+      channel: 'TWITTER',
+    });
+    const claimedUnsupported = await worker1.claimEligibleJob();
+    if (!claimedUnsupported || claimedUnsupported.id !== unsupportedEnqueue.actionId) {
+      throw new Error('Test 21 Failed: Could not claim unsupported channel job');
+    }
+    const execUnsupported = await worker1.executeJob(claimedUnsupported);
+    const deadJob = await outboxRepo.getById(unsupportedEnqueue.actionId);
+    if (
+      execUnsupported.success ||
+      execUnsupported.errorCategory !== 'UNSUPPORTED_CHANNEL' ||
+      deadJob?.status !== 'DEAD_LETTER'
+    ) {
+      throw new Error(`Test 21 Failed: Expected immediate DEAD_LETTER for unsupported channel, got ${JSON.stringify({ execUnsupported, deadJob })}`);
+    }
+    testsPassed++; // 21
+  }
+
+  // 22. InstagramExecutionAdapter enforces kill switch in CONTROLLED_INTEGRATION and fails closed on missing mediaUrl
+  {
+    const mockInsta = new MockInstaFlowClient();
+    const disabledControlled = new InstagramExecutionAdapter(mockInsta, {
+      config: { executionMode: 'CONTROLLED_INTEGRATION', executionEnabled: false },
+    });
+    const baseExecCtx = {
+      actionId: 'act_guard_22',
+      idempotencyKey: 'idem_guard_22',
+      correlationId: 'corr_guard_22',
+      attemptNumber: 1,
+      maxAttempts: 5,
+      channel: 'INSTAGRAM' as const,
+      actionType: 'PUBLISH_SOCIAL_POST' as const,
+      content: {
+        title: 'Title',
+        hookText: 'Hook',
+        primaryBody: 'Body',
+        caption: 'Caption',
+        callToActionText: 'Comment FLOW',
+        hashtags: [],
+        structuredContent: {},
+      },
+    };
+    const resKill = await disabledControlled.execute(baseExecCtx);
+    if (resKill.success || resKill.errorCategory !== 'POLICY_VIOLATION' || resKill.isRetryable) {
+      throw new Error(`Test 22 Failed: CONTROLLED_INTEGRATION with executionEnabled=false did not fail closed: ${JSON.stringify(resKill)}`);
+    }
+
+    const enabledControlled = new InstagramExecutionAdapter(mockInsta, {
+      config: { executionMode: 'CONTROLLED_INTEGRATION', executionEnabled: true },
+    });
+    const resMissingMedia = await enabledControlled.execute(baseExecCtx);
+    if (
+      resMissingMedia.success ||
+      resMissingMedia.errorCategory !== 'INVALID_PAYLOAD' ||
+      resMissingMedia.isRetryable
+    ) {
+      throw new Error(`Test 22 Failed: Missing mediaUrl did not fail closed (must never substitute default.jpg): ${JSON.stringify(resMissingMedia)}`);
+    }
+
+    const mockModeAdapter = new InstagramExecutionAdapter(mockInsta, {
+      config: { executionMode: 'MOCK', executionEnabled: false },
+    });
+    const resMock = await mockModeAdapter.execute(baseExecCtx);
+    if (!resMock.success) {
+      throw new Error(`Test 22 Failed: MOCK mode should still succeed: ${JSON.stringify(resMock)}`);
+    }
+    testsPassed++; // 22
+  }
 
   return {
     success: true,
