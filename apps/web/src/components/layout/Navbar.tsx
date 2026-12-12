@@ -75,7 +75,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                 <span className="font-bold text-base tracking-wider text-slate-100 flex items-center gap-1.5 font-mono">
                   INFLOURA
                   <span className="text-[10px] font-normal uppercase tracking-widest px-1.5 py-0.5 bg-cyan-950 text-cyan-400 border border-cyan-800/80 rounded">
-                    Operator Console
+                    AI Marketing Console
                   </span>
                 </span>
               </div>

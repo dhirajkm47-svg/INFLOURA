@@ -121,7 +121,7 @@ export async function runVideoEditingV1M1ApiTests(): Promise<{
     }),
     dbInstance,
     autoInitSchema: false,
-    authenticator: new ApiKeyAuthenticator({ adminKey: operatorKey, readOnlyKey }),
+    authenticator: new ApiKeyAuthenticator({ adminKey, operatorKey, readOnlyKey }),
     workspaceAuthService: authService,
   });
 

@@ -114,7 +114,7 @@ export async function runPrototypeE2EReadinessTests(): Promise<{
       const prodDb = createDatabaseClient({ dbPath: ':memory:', wal: false });
       initializeSchema(prodDb);
       const prodAuth = new CompositeAuthenticator([
-        new ApiKeyAuthenticator(),
+        new ApiKeyAuthenticator({ operatorKey: 'test_op_key_prod_check_123456' }),
         new DevAuthenticator({ nodeEnv: 'production' }),
       ]);
       const prodApp = await buildServer({
@@ -137,7 +137,7 @@ export async function runPrototypeE2EReadinessTests(): Promise<{
         assert.equal(devBypassRes.status, 401);
 
         const apiKeyRes = await fetch(`${prodAddr}/v1/cycles`, {
-          headers: { authorization: 'Bearer test_admin_key_prod_check_123456' },
+          headers: { authorization: 'Bearer test_op_key_prod_check_123456' },
         });
         assert.equal(apiKeyRes.status, 200);
         testsPassed++;

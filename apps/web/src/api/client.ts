@@ -164,7 +164,11 @@ async function executeRequest(
   options: RequestInit = {}
 ): Promise<{ response: Response; body: any }> {
   const normalizedPath = path.startsWith('/') ? path : `/${path}`;
-  const url = `${API_BASE_URL}${normalizedPath}`;
+  const apiRoot = API_BASE_URL.replace(/\/$/, '');
+  const requestPath = normalizedPath === '/health' || normalizedPath.startsWith('/health/')
+    ? normalizedPath
+    : `${apiRoot}${normalizedPath}`;
+  const url = `${apiRoot === '/v1' && requestPath.startsWith('/health') ? '' : apiRoot}${requestPath}`;
 
   const headers = buildAuthHeaders(options.headers as Record<string, string> | undefined);
 

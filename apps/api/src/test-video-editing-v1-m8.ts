@@ -134,7 +134,7 @@ export async function runVideoEditingV1M8Tests(): Promise<{
       aiProviderRegistry: customRegistry,
       binaryResolver: createStubBinaryResolver(),
     },
-    authenticator: new ApiKeyAuthenticator({ adminKey: operatorKey, readOnlyKey }),
+    authenticator: new ApiKeyAuthenticator({ adminKey, operatorKey, readOnlyKey }),
     workspaceAuthService: new SqliteWorkspaceAuthorizationService(membershipRepo, { nodeEnv: 'production' }),
   });
   await app.ready();
