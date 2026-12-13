@@ -1,8 +1,14 @@
 import assert from 'node:assert/strict';
+import Fastify from 'fastify';
 import { createDatabaseClient, initializeSchema } from '@infloura/database';
 import { createApplicationContext } from '@infloura/tools';
 import { buildServer } from './server.js';
-import { ApiKeyAuthenticator } from './security/index.js';
+import {
+  ApiKeyAuthenticator,
+  DemoReadOnlyAuthenticator,
+  requireAuth,
+  type IAuthenticator,
+} from './security/index.js';
 
 export async function runDemoReadOnlyAuthTests(): Promise<{
   success: boolean;
@@ -42,8 +48,10 @@ export async function runDemoReadOnlyAuthTests(): Promise<{
   const context = createApplicationContext({ dbInstance });
 
   const TEST_READONLY_KEY = 'test_secret_readonly_key_demo_suite';
+  const TEST_ADMIN_KEY = 'test_secret_admin_key_demo_suite';
 
   const authenticator = new ApiKeyAuthenticator({
+    adminKey: TEST_ADMIN_KEY,
     readOnlyKey: TEST_READONLY_KEY,
   });
 
@@ -57,6 +65,7 @@ export async function runDemoReadOnlyAuthTests(): Promise<{
       LOG_LEVEL: 'silent',
     },
     context,
+    dbInstance,
     authenticator,
     autoInitSchema: false,
   });
@@ -95,6 +104,7 @@ export async function runDemoReadOnlyAuthTests(): Promise<{
       INFLOURA_DEMO_READONLY_ACCESS_ENABLED: true,
     },
     context,
+    dbInstance,
     authenticator,
     autoInitSchema: false,
   });
@@ -118,6 +128,8 @@ export async function runDemoReadOnlyAuthTests(): Promise<{
       '/v1/opportunities',
       '/v1/instaflow/product',
       '/v1/optimization/proposals',
+      '/v1/scheduler/schedules',
+      '/v1/health',
     ]) {
       const readRes = await demoApp.inject({ method: 'GET', url });
       assert.strictEqual(readRes.statusCode, 200, `Expected 200 for demo read route ${url}`);
@@ -221,6 +233,246 @@ export async function runDemoReadOnlyAuthTests(): Promise<{
       );
       const body = JSON.parse(res.payload);
       assert.strictEqual(body.error.code, 'FORBIDDEN');
+    }
+
+    const nonPostMutations = [
+      {
+        name: 'content draft patch',
+        method: 'PATCH' as const,
+        url: '/v1/content-drafts/draft_demo_1',
+        payload: { caption: 'edited caption' },
+      },
+      {
+        name: 'video project edl put',
+        method: 'PUT' as const,
+        url: '/v1/video-projects/proj_demo_1/edl',
+        payload: {},
+      },
+      {
+        name: 'media asset delete',
+        method: 'DELETE' as const,
+        url: '/v1/media-assets/asset_demo_1',
+      },
+      {
+        name: 'scheduler patch',
+        method: 'PATCH' as const,
+        url: '/v1/scheduler/schedules/sched_demo_1',
+        payload: { enabled: false },
+      },
+    ];
+
+    for (const req of nonPostMutations) {
+      const res = await demoApp.inject({
+        method: req.method,
+        url: req.url,
+        ...(req.payload !== undefined ? { payload: req.payload } : {}),
+      });
+      assert.strictEqual(
+        res.statusCode,
+        403,
+        `Expected 403 FORBIDDEN for demo ${req.method} "${req.name}" (${req.url}), got ${res.statusCode}`
+      );
+      const body = JSON.parse(res.payload);
+      assert.strictEqual(body.error.code, 'FORBIDDEN');
+    }
+  });
+
+  await test('4. Demo mode denies worker/social routes (403) while valid API keys retain access and forged keys return 401', async () => {
+    for (const url of [
+      '/v1/worker/status',
+      '/v1/social/accounts?workspaceId=default',
+      '/v1/social/accounts/acc_1/reconciliations?workspaceId=default',
+    ]) {
+      const anonRes = await demoApp.inject({ method: 'GET', url });
+      assert.strictEqual(anonRes.statusCode, 403, `Expected 403 FORBIDDEN for anonymous demo GET ${url}, got ${anonRes.statusCode}`);
+      const anonBody = JSON.parse(anonRes.payload);
+      assert.strictEqual(anonBody.error.code, 'FORBIDDEN');
+
+      const forgedRes = await demoApp.inject({
+        method: 'GET',
+        url,
+        headers: { 'x-api-key': 'bad_forged_key_worker_social' },
+      });
+      assert.strictEqual(forgedRes.statusCode, 401, `Expected 401 UNAUTHORIZED for forged key on ${url}, got ${forgedRes.statusCode}`);
+    }
+
+    // ReadOnly API key includes worker:read (retains worker status access) but excludes social:read (denied on social routes)
+    const roWorkerRes = await demoApp.inject({
+      method: 'GET',
+      url: '/v1/worker/status',
+      headers: { 'x-api-key': TEST_READONLY_KEY },
+    });
+    assert.strictEqual(roWorkerRes.statusCode, 200);
+
+    const roSocialRes = await demoApp.inject({
+      method: 'GET',
+      url: '/v1/social/accounts?workspaceId=default',
+      headers: { 'x-api-key': TEST_READONLY_KEY },
+    });
+    assert.strictEqual(roSocialRes.statusCode, 403);
+
+    // Admin API key retains access to both worker and social read routes
+    const adminWorkerRes = await demoApp.inject({
+      method: 'GET',
+      url: '/v1/worker/status',
+      headers: { 'x-api-key': TEST_ADMIN_KEY },
+    });
+    assert.strictEqual(adminWorkerRes.statusCode, 200);
+
+    const adminAccountsRes = await demoApp.inject({
+      method: 'GET',
+      url: '/v1/social/accounts?workspaceId=default',
+      headers: { 'x-api-key': TEST_ADMIN_KEY },
+    });
+    assert.strictEqual(adminAccountsRes.statusCode, 200);
+
+    const adminReconRes = await demoApp.inject({
+      method: 'GET',
+      url: '/v1/social/accounts/acc_1/reconciliations?workspaceId=default',
+      headers: { 'x-api-key': TEST_ADMIN_KEY },
+    });
+    assert.strictEqual(adminReconRes.statusCode, 404);
+    assert.strictEqual(JSON.parse(adminReconRes.payload).error.code, 'SOCIAL_ACCOUNT_NOT_FOUND');
+
+    // Explicit scoped API_KEY principal with exact worker:read + social:read retains access
+    const scopedReaderAuth: IAuthenticator = {
+      name: 'ScopedReaderTestAuthenticator',
+      async authenticate(request) {
+        const key = request.headers['x-api-key'];
+        if (key === 'scoped_worker_social_reader_key') {
+          return {
+            subject: 'scoped_worker_social_reader',
+            authMethod: 'API_KEY',
+            scopes: ['worker:read', 'social:read'],
+          };
+        }
+        return null;
+      },
+    };
+
+    const scopedApp = await buildServer({
+      config: {
+        NODE_ENV: 'production',
+        PORT: 0,
+        HOST: '127.0.0.1',
+        INFLOURA_DB_PATH: ':memory:',
+        LOG_LEVEL: 'silent',
+        INFLOURA_DEMO_READONLY_ACCESS_ENABLED: true,
+      },
+      context,
+      dbInstance,
+      authenticator: scopedReaderAuth,
+      autoInitSchema: false,
+    });
+
+    try {
+      const scopedWorker = await scopedApp.inject({
+        method: 'GET',
+        url: '/v1/worker/status',
+        headers: { 'x-api-key': 'scoped_worker_social_reader_key' },
+      });
+      assert.strictEqual(scopedWorker.statusCode, 200);
+
+      const scopedSocial = await scopedApp.inject({
+        method: 'GET',
+        url: '/v1/social/accounts?workspaceId=default',
+        headers: { 'x-api-key': 'scoped_worker_social_reader_key' },
+      });
+      assert.strictEqual(scopedSocial.statusCode, 200);
+
+      const scopedRecon = await scopedApp.inject({
+        method: 'GET',
+        url: '/v1/social/accounts/acc_1/reconciliations?workspaceId=default',
+        headers: { 'x-api-key': 'scoped_worker_social_reader_key' },
+      });
+      assert.strictEqual(scopedRecon.statusCode, 404);
+      assert.strictEqual(JSON.parse(scopedRecon.payload).error.code, 'SOCIAL_ACCOUNT_NOT_FOUND');
+    } finally {
+      await scopedApp.close();
+    }
+  });
+
+  await test('5. Demo mode allows only exact POST /v1/media/reels/:filename/ticket with content:read and denies other non-GET routes', async () => {
+    // Real server: POST /v1/media/reels/:filename/ticket passes requireAuth (reaches handler -> 404 NOT_FOUND, not 403/401)
+    const realTicketRes = await demoApp.inject({
+      method: 'POST',
+      url: '/v1/media/reels/ast_reel_demo.mp4/ticket',
+    });
+    assert.strictEqual(
+      realTicketRes.statusCode,
+      404,
+      `Expected POST /v1/media/reels/:filename/ticket to pass requireAuth and return 404 for absent asset, got ${realTicketRes.statusCode}`
+    );
+    assert.strictEqual(JSON.parse(realTicketRes.payload).error.code, 'NOT_FOUND');
+
+    // Explicit Fastify 5 routeOptions.url verification:
+    // - exact POST /v1/media/reels/:filename/ticket with ['content:read'] succeeds (200)
+    // - any other POST route even with ['content:read'] fails closed (403)
+    // - PUT/PATCH/DELETE even on /v1/media/reels/:filename/ticket with ['content:read'] fail closed (403)
+    const demoOnlyAuth = new DemoReadOnlyAuthenticator({ enabled: true });
+    const guardApp = Fastify({ logger: false });
+
+    await guardApp.register(
+      async (v1) => {
+        v1.post(
+          '/media/reels/:filename/ticket',
+          { preValidation: requireAuth(demoOnlyAuth, ['content:read']) },
+          async (request) => ({
+            success: true,
+            routeUrl: request.routeOptions?.url ?? null,
+          })
+        );
+
+        v1.post(
+          '/media/other-content-read-only',
+          { preValidation: requireAuth(demoOnlyAuth, ['content:read']) },
+          async () => ({ success: true })
+        );
+
+        for (const method of ['PUT', 'PATCH', 'DELETE'] as const) {
+          v1.route({
+            method,
+            url: '/media/reels/:filename/ticket',
+            preValidation: requireAuth(demoOnlyAuth, ['content:read']),
+            handler: async () => ({ success: true }),
+          });
+        }
+      },
+      { prefix: '/v1' }
+    );
+
+    try {
+      const allowedTicket = await guardApp.inject({
+        method: 'POST',
+        url: '/v1/media/reels/ast_reel_demo.mp4/ticket',
+      });
+      assert.strictEqual(allowedTicket.statusCode, 200);
+      assert.strictEqual(
+        JSON.parse(allowedTicket.payload).routeUrl,
+        '/v1/media/reels/:filename/ticket'
+      );
+
+      const deniedOtherPost = await guardApp.inject({
+        method: 'POST',
+        url: '/v1/media/other-content-read-only',
+      });
+      assert.strictEqual(deniedOtherPost.statusCode, 403);
+      assert.strictEqual(JSON.parse(deniedOtherPost.payload).error.code, 'FORBIDDEN');
+
+      for (const method of ['PUT', 'PATCH', 'DELETE'] as const) {
+        const deniedMethod = await guardApp.inject({
+          method,
+          url: '/v1/media/reels/ast_reel_demo.mp4/ticket',
+        });
+        assert.strictEqual(
+          deniedMethod.statusCode,
+          403,
+          `Expected 403 FORBIDDEN for ${method} /v1/media/reels/:filename/ticket, got ${deniedMethod.statusCode}`
+        );
+        assert.strictEqual(JSON.parse(deniedMethod.payload).error.code, 'FORBIDDEN');
+      }
+    } finally {
+      await guardApp.close();
     }
   });
 

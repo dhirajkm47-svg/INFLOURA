@@ -51,8 +51,8 @@ export function requireAuth(authenticator: IAuthenticator, requiredScopes?: ApiS
     // Attach verified identity to request context
     request.identity = identity;
 
-    // Defense-in-depth: demo read-only mode strictly forbids non-GET/HEAD requests
-    // unless the route exclusively requires explicit ':read' scopes (e.g. ephemeral playback ticket).
+    // Defense-in-depth: demo read-only mode strictly forbids non-GET/HEAD/OPTIONS requests
+    // except the explicit ephemeral media playback ticket endpoint.
     const method = request.method.toUpperCase();
     if (
       identity.authMethod === 'demo_readonly' &&
@@ -60,10 +60,11 @@ export function requireAuth(authenticator: IAuthenticator, requiredScopes?: ApiS
       method !== 'HEAD' &&
       method !== 'OPTIONS'
     ) {
-      const onlyReadScopes =
-        Boolean(requiredScopes && requiredScopes.length > 0) &&
-        requiredScopes!.every((scope) => scope.endsWith(':read'));
-      if (!onlyReadScopes) {
+      const isAllowedDemoMediaTicket =
+        method === 'POST' &&
+        request.routeOptions?.url === '/v1/media/reels/:filename/ticket' &&
+        Boolean(requiredScopes && requiredScopes.includes('content:read') && requiredScopes.every((scope) => scope === 'content:read'));
+      if (!isAllowedDemoMediaTicket) {
         request.log.warn(
           {
             correlationId: request.correlationId,
