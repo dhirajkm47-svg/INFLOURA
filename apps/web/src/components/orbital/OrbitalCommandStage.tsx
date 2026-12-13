@@ -195,7 +195,7 @@ export const OrbitalCommandStage: React.FC<OrbitalCommandStageProps> = ({
       role="region"
       aria-label={title}
       className={`relative w-full overflow-hidden rounded-xl border border-cyan-500/35 bg-hud-abyss/90 ${
-        compact ? 'h-[310px] sm:h-[340px]' : 'h-[360px] sm:h-[420px] lg:h-[460px]'
+        compact ? 'h-[320px] sm:h-[350px]' : 'h-[380px] sm:h-[430px] lg:h-[470px]'
       } hud-orbital-stage ${className}`}
     >
       <span className="sr-only">
@@ -253,12 +253,15 @@ export const OrbitalCommandStage: React.FC<OrbitalCommandStageProps> = ({
         aria-hidden="true"
         className="pointer-events-none absolute inset-x-0 top-1/2 -translate-y-1/2 z-20 flex flex-col items-center justify-center text-center px-4"
       >
-        <div className="px-3 py-1.5 rounded-2xl bg-[radial-gradient(ellipse_at_center,rgba(3,10,24,0.68)_0%,rgba(3,10,24,0.35)_58%,transparent_85%)]">
-          <div className="font-mono text-xl sm:text-2xl font-bold tracking-[0.28em] text-white drop-shadow-[0_2px_14px_rgba(34,211,238,0.85)]">
+        <div className="px-4 py-2 rounded-2xl bg-[radial-gradient(ellipse_at_center,rgba(2,7,18,0.74)_0%,rgba(2,7,18,0.38)_60%,transparent_88%)]">
+          <div className="font-mono text-xl sm:text-2xl font-bold tracking-[0.28em] text-white drop-shadow-[0_2px_16px_rgba(34,211,238,0.9)]">
             INFLOURA
           </div>
-          <div className="h-px w-32 mx-auto my-1 bg-gradient-to-r from-transparent via-cyan-300/85 to-transparent" />
-          <div className="font-mono text-[9px] sm:text-[10px] tracking-[0.18em] text-cyan-200 uppercase drop-shadow-[0_1px_6px_rgba(3,10,24,0.95)]">
+          <div className="font-mono text-xs sm:text-sm font-bold tracking-[0.34em] text-cyan-200 mt-0.5 drop-shadow-[0_0_12px_rgba(34,211,238,0.75)]">
+            COMMAND CORE
+          </div>
+          <div className="h-px w-36 mx-auto my-1.5 bg-gradient-to-r from-transparent via-cyan-300/90 to-transparent" />
+          <div className="font-mono text-[9px] sm:text-[10px] tracking-[0.18em] text-cyan-100 uppercase drop-shadow-[0_1px_6px_rgba(3,10,24,0.95)]">
             Plan • Create • Approve • Execute
           </div>
         </div>

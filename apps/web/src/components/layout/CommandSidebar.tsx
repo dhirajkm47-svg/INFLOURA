@@ -114,7 +114,7 @@ export const CommandSidebar: React.FC<CommandSidebarProps> = ({
       <div
         role="region"
         aria-label="INFLOURA Co-Pilot Assistant Standby"
-        className="relative overflow-hidden rounded-2xl border border-cyan-400/45 bg-gradient-to-b from-slate-900/90 via-[#081329]/95 to-violet-950/55 p-3 shadow-[0_0_26px_-8px_rgba(34,211,238,0.42)] space-y-2.5"
+        className="relative overflow-hidden rounded-2xl border border-cyan-400/55 bg-gradient-to-b from-slate-900/90 via-[#081329]/95 to-violet-950/65 p-3 shadow-[0_0_28px_-6px_rgba(34,211,238,0.48)] space-y-2.5"
       >
         <span
           aria-hidden="true"

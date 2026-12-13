@@ -519,8 +519,7 @@ export const App: React.FC = () => {
         </>
       }
     >
-      <>(
-        <>
+      <>
           {activeTab === 'runs' && (
             <div className="space-y-6">
               {shouldRenderRunsOverview && (
@@ -561,7 +560,6 @@ export const App: React.FC = () => {
           )}
           {activeTab === 'optimization' && <OptimizationPage isReadOnly={isReadOnlyDemo} />}
           {activeTab === 'system' && <SystemPage />}
-        </>
       </>
     </CommandShell>
   );
