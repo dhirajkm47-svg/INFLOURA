@@ -18,6 +18,7 @@ import {
 export interface OrbitalCommandStageProps {
   className?: string | undefined;
   title?: string | undefined;
+  brandSubtitle?: string | undefined;
   compact?: boolean | undefined;
 }
 
@@ -36,6 +37,7 @@ function readReducedMotion(): boolean {
 export const OrbitalCommandStage: React.FC<OrbitalCommandStageProps> = ({
   className = '',
   title = 'INFLOURA Global Channel Topology (Illustrative Overview)',
+  brandSubtitle = 'COMMAND CORE',
   compact = false,
 }) => {
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -225,17 +227,24 @@ export const OrbitalCommandStage: React.FC<OrbitalCommandStageProps> = ({
       >
         <defs>
           <linearGradient id="haloGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-            <stop offset="0%" stopColor="#22d3ee" stopOpacity="0.65" />
-            <stop offset="50%" stopColor="#38bdf8" stopOpacity="0.32" />
-            <stop offset="100%" stopColor="#a855f7" stopOpacity="0.65" />
+            <stop offset="0%" stopColor="#22d3ee" stopOpacity="0.85" />
+            <stop offset="50%" stopColor="#38bdf8" stopOpacity="0.45" />
+            <stop offset="100%" stopColor="#a855f7" stopOpacity="0.75" />
+          </linearGradient>
+          <linearGradient id="haloGoldGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+            <stop offset="0%" stopColor="#38bdf8" stopOpacity="0.2" />
+            <stop offset="35%" stopColor="#fbbf24" stopOpacity="0.7" />
+            <stop offset="70%" stopColor="#a855f7" stopOpacity="0.55" />
+            <stop offset="100%" stopColor="#22d3ee" stopOpacity="0.25" />
           </linearGradient>
         </defs>
-        <ellipse cx="300" cy="215" rx="245" ry="165" fill="none" stroke="url(#haloGrad)" strokeWidth="1.2" strokeDasharray="5 6" />
-        <ellipse cx="300" cy="215" rx="205" ry="195" fill="none" stroke="rgba(34,211,238,0.28)" strokeWidth="1.2" />
+        <ellipse cx="300" cy="215" rx="255" ry="158" fill="none" stroke="url(#haloGrad)" strokeWidth="1.5" strokeDasharray="5 6" />
+        <ellipse cx="300" cy="215" rx="236" ry="86" transform="rotate(-11 300 215)" fill="none" stroke="url(#haloGoldGrad)" strokeWidth="1.6" />
+        <ellipse cx="300" cy="215" rx="205" ry="195" fill="none" stroke="rgba(34,211,238,0.34)" strokeWidth="1.3" />
         {/* Layered Holographic Base Pedestal Rings */}
-        <ellipse cx="300" cy="396" rx="225" ry="28" fill="none" stroke="rgba(34,211,238,0.55)" strokeWidth="1.6" />
-        <ellipse cx="300" cy="404" rx="185" ry="20" fill="none" stroke="rgba(168,85,247,0.48)" strokeWidth="1.3" strokeDasharray="8 6" />
-        <ellipse cx="300" cy="410" rx="135" ry="13" fill="none" stroke="rgba(103,232,249,0.45)" strokeWidth="1" />
+        <ellipse cx="300" cy="396" rx="235" ry="30" fill="none" stroke="rgba(34,211,238,0.68)" strokeWidth="1.8" />
+        <ellipse cx="300" cy="404" rx="190" ry="21" fill="none" stroke="rgba(168,85,247,0.55)" strokeWidth="1.4" strokeDasharray="8 6" />
+        <ellipse cx="300" cy="411" rx="140" ry="13" fill="none" stroke="rgba(103,232,249,0.55)" strokeWidth="1.1" />
       </svg>
 
       {/* Clear non-telemetry disclaimer label */}
@@ -257,8 +266,8 @@ export const OrbitalCommandStage: React.FC<OrbitalCommandStageProps> = ({
           <div className="font-mono text-xl sm:text-2xl font-bold tracking-[0.28em] text-white drop-shadow-[0_2px_16px_rgba(34,211,238,0.9)]">
             INFLOURA
           </div>
-          <div className="font-mono text-xs sm:text-sm font-bold tracking-[0.34em] text-cyan-200 mt-0.5 drop-shadow-[0_0_12px_rgba(34,211,238,0.75)]">
-            COMMAND CORE
+          <div className="font-mono text-sm sm:text-base font-bold tracking-[0.38em] text-cyan-200 mt-0.5 drop-shadow-[0_0_12px_rgba(34,211,238,0.75)]">
+            {brandSubtitle}
           </div>
           <div className="h-px w-36 mx-auto my-1.5 bg-gradient-to-r from-transparent via-cyan-300/90 to-transparent" />
           <div className="font-mono text-[9px] sm:text-[10px] tracking-[0.18em] text-cyan-100 uppercase drop-shadow-[0_1px_6px_rgba(3,10,24,0.95)]">

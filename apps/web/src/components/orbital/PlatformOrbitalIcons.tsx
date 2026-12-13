@@ -16,10 +16,10 @@ const PLATFORM_LABELS: Record<OrbitalPlatformId, string> = {
 };
 
 const PLATFORM_RING_CLASSES: Record<OrbitalPlatformId, string> = {
-  youtube: 'border-rose-500/60 bg-slate-950/90 text-rose-400 shadow-[0_0_16px_-4px_rgba(244,63,94,0.45)]',
-  instagram: 'border-pink-400/60 bg-slate-950/90 text-pink-300 shadow-[0_0_16px_-4px_rgba(236,72,153,0.45)]',
-  linkedin: 'border-sky-400/60 bg-slate-950/90 text-sky-400 shadow-[0_0_16px_-4px_rgba(56,189,248,0.45)]',
-  x: 'border-slate-300/55 bg-slate-950/90 text-slate-100 shadow-[0_0_16px_-4px_rgba(226,232,240,0.3)]',
+  youtube: 'border-rose-400/80 bg-gradient-to-br from-rose-600/90 to-red-900/95 text-white shadow-[0_0_18px_rgba(244,63,94,0.6)]',
+  instagram: 'border-pink-300/80 bg-gradient-to-tr from-amber-500/90 via-rose-500/90 to-violet-600/95 text-white shadow-[0_0_18px_rgba(236,72,153,0.6)]',
+  linkedin: 'border-sky-300/80 bg-gradient-to-br from-sky-500/90 to-blue-700/95 text-white shadow-[0_0_18px_rgba(56,189,248,0.6)]',
+  x: 'border-cyan-200/70 bg-slate-950/95 text-white shadow-[0_0_18px_rgba(34,211,238,0.45)]',
 };
 
 function renderPlatformVector(platform: OrbitalPlatformId, iconSize: number): React.ReactNode {

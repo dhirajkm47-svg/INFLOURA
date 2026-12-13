@@ -151,9 +151,9 @@ export const AiBrainVisualizer: React.FC<AiBrainVisualizerProps> = ({
       ref={hostRef}
       role="region"
       aria-label={`INFLOURA AI Intelligence Core — ${derived.badgeLabel}`}
-      className={`rounded-xl border border-cyan-400/35 bg-gradient-to-br from-[#07152c]/95 via-hud-abyss/90 to-[#181036]/60 ${
-        compact ? 'p-3 gap-2.5' : 'p-4 gap-4'
-      } flex flex-col sm:flex-row items-center shadow-[inset_0_0_24px_rgba(34,211,238,0.1)] ${className}`}
+      className={`rounded-xl border border-cyan-400/35 bg-gradient-to-br from-[#06142c]/80 via-[#040a1b]/75 to-[#1a1038]/65 ${
+        compact ? 'p-2.5 gap-2.5' : 'p-4 gap-4'
+      } flex flex-col sm:flex-row items-center shadow-[inset_0_0_24px_rgba(34,211,238,0.12)] ${className}`}
     >
       <div className="flex-shrink-0 relative flex items-center justify-center">
         <svg

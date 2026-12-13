@@ -1,6 +1,8 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { ShieldAlert } from 'lucide-react';
 import { Navbar, type NavTab, type ApiHealthState } from './Navbar.js';
+import { GalacticBackdrop } from './GalacticBackdrop.js';
+import { JarvisAssistantModal, type JarvisTelemetryContext } from './JarvisAssistantModal.js';
 import {
   CommandSidebar,
   SIDEBAR_NAV_ITEMS,
@@ -16,6 +18,7 @@ export interface CommandShellProps {
   pendingApprovalsCount?: number | undefined;
   apiHealthState: ApiHealthState;
   onOpenNewRunModal: () => void;
+  jarvisContext?: Partial<JarvisTelemetryContext> | undefined;
   isReadOnly?: boolean | undefined;
   children: React.ReactNode;
   modals?: React.ReactNode | undefined;
@@ -29,10 +32,13 @@ export const CommandShell: React.FC<CommandShellProps> = ({
   pendingApprovalsCount = 0,
   apiHealthState,
   onOpenNewRunModal,
+  jarvisContext,
   isReadOnly = false,
   children,
   modals,
 }) => {
+  const [jarvisOpen, setJarvisOpen] = useState(false);
+
   const resolvedSidebarId: SidebarNavId =
     activeSidebarId ??
     SIDEBAR_NAV_ITEMS.find((item) => item.targetTab === activeTab)?.id ??
@@ -48,46 +54,7 @@ export const CommandShell: React.FC<CommandShellProps> = ({
 
   return (
     <div className="relative min-h-screen hud-grid-backdrop text-slate-100 flex flex-col font-sans overflow-x-hidden">
-      {/* Deep Cosmic Starfield, Projector Ceiling & Reflective Floor (pure CSS/SVG, pointer-events-none) */}
-      <div
-        aria-hidden="true"
-        className="pointer-events-none fixed inset-0 hud-cosmic-stars opacity-85"
-      />
-      <div
-        aria-hidden="true"
-        className="pointer-events-none fixed inset-x-0 top-0 flex justify-center overflow-hidden"
-      >
-        <div className="w-[460px] h-28 rounded-b-full border-b border-cyan-300/35 bg-[radial-gradient(ellipse_at_top,rgba(34,211,238,0.28)_0%,rgba(59,130,246,0.1)_52%,transparent_80%)] shadow-[0_8px_40px_rgba(34,211,238,0.22)]" />
-      </div>
-      <svg
-        aria-hidden="true"
-        viewBox="0 0 1440 320"
-        className="pointer-events-none fixed inset-x-0 top-12 w-full max-w-[1600px] mx-auto opacity-45"
-      >
-        <defs>
-          <radialGradient id="distantPlanet" cx="35%" cy="35%" r="65%">
-            <stop offset="0%" stopColor="#67e8f9" stopOpacity="0.6" />
-            <stop offset="55%" stopColor="#1e3a8a" stopOpacity="0.35" />
-            <stop offset="100%" stopColor="#02050e" stopOpacity="0" />
-          </radialGradient>
-        </defs>
-        <circle cx="1310" cy="86" r="26" fill="url(#distantPlanet)" />
-        <ellipse
-          cx="1310"
-          cy="88"
-          rx="48"
-          ry="11"
-          transform="rotate(-14 1310 88)"
-          fill="none"
-          stroke="rgba(165, 243, 252, 0.35)"
-          strokeWidth="1.2"
-        />
-        <circle cx="290" cy="145" r="14" fill="rgba(168, 85, 247, 0.16)" stroke="rgba(192, 132, 252, 0.25)" strokeWidth="0.8" />
-      </svg>
-      <div
-        aria-hidden="true"
-        className="pointer-events-none fixed inset-x-0 bottom-0 h-52 hud-space-floor opacity-70"
-      />
+      <GalacticBackdrop />
 
       <a
         href="#main-content"
@@ -104,35 +71,54 @@ export const CommandShell: React.FC<CommandShellProps> = ({
         pendingApprovalsCount={pendingApprovalsCount}
         apiHealthState={apiHealthState}
         onOpenNewRunModal={onOpenNewRunModal}
+        onOpenJarvis={() => setJarvisOpen(true)}
         isReadOnly={isReadOnly}
       />
 
       <div className="relative z-10 flex-1 flex w-full max-w-[1600px] mx-auto">
-        {/* Desktop Futuristic Left Sidebar (lg+) */}
+        {/* Desktop Futuristic Left Floating HUD Sidebar Rail (lg+) */}
         <aside
           aria-label="INFLOURA desktop navigation sidebar"
-          className="hidden lg:flex lg:flex-col lg:w-60 xl:w-64 shrink-0 border-r border-cyan-400/25 bg-[#050d1e]/75 backdrop-blur-xl p-3 shadow-[6px_0_30px_-14px_rgba(34,211,238,0.2)] lg:sticky lg:top-16 lg:h-[calc(100vh-4rem)] lg:overflow-y-auto"
+          className="hidden lg:flex lg:flex-col lg:w-60 xl:w-64 shrink-0 lg:py-4 lg:pl-4 lg:pr-1 lg:sticky lg:top-16 lg:h-[calc(100vh-4rem)] lg:overflow-y-auto"
         >
-          <CommandSidebar
-            activeSidebarId={resolvedSidebarId}
-            pendingApprovalsCount={pendingApprovalsCount}
-            isReadOnly={isReadOnly}
-            onSelectItem={handleSidebarSelect}
-          />
+          <div className="relative flex-1 flex flex-col rounded-2xl border border-cyan-400/40 bg-[#040c1f]/65 backdrop-blur-md p-3 shadow-[0_16px_40px_-14px_rgba(0,0,0,0.85),0_0_26px_-10px_rgba(34,211,238,0.28)]">
+            <span aria-hidden="true" className="pointer-events-none absolute top-0 left-0 w-3.5 h-3.5 border-t-2 border-l-2 border-cyan-300 rounded-tl-2xl" />
+            <span aria-hidden="true" className="pointer-events-none absolute top-0 right-0 w-3.5 h-3.5 border-t-2 border-r-2 border-cyan-300 rounded-tr-2xl" />
+            <span aria-hidden="true" className="pointer-events-none absolute bottom-0 left-0 w-3.5 h-3.5 border-b-2 border-l-2 border-cyan-400/80 rounded-bl-2xl" />
+            <span aria-hidden="true" className="pointer-events-none absolute bottom-0 right-0 w-3.5 h-3.5 border-b-2 border-r-2 border-violet-400/80 rounded-br-2xl" />
+            <CommandSidebar
+              activeSidebarId={resolvedSidebarId}
+              pendingApprovalsCount={pendingApprovalsCount}
+              isReadOnly={isReadOnly}
+              onSelectItem={handleSidebarSelect}
+              onAskJarvis={() => setJarvisOpen(true)}
+            />
+          </div>
         </aside>
 
         <main
           id="main-content"
           tabIndex={-1}
-          className="flex-1 min-w-0 px-4 sm:px-6 lg:px-6 py-5 focus:outline-none"
+          className="flex-1 min-w-0 px-4 sm:px-6 lg:px-5 py-4 focus:outline-none"
         >
           {children}
         </main>
       </div>
 
       {modals}
+      <JarvisAssistantModal
+        isOpen={jarvisOpen}
+        onClose={() => setJarvisOpen(false)}
+        telemetry={{
+          apiHealthState,
+          isReadOnly,
+          pendingApprovalsCount,
+          ...jarvisContext,
+        }}
+        onSelectTab={onSelectTab}
+      />
 
-      <footer className="relative z-10 bg-hud-abyss/90 border-t border-cyan-500/25 py-3.5 text-xs font-mono text-slate-400">
+      <footer className="relative z-10 bg-[#02050d]/80 border-t border-cyan-500/20 py-3 text-xs font-mono text-slate-400 backdrop-blur-sm">
         <div className="max-w-[1600px] mx-auto px-4 sm:px-6 flex flex-col sm:flex-row items-center justify-between gap-2 text-center sm:text-left">
           <div className="flex flex-col sm:flex-row sm:items-center gap-1 sm:gap-2">
             <span className="text-slate-200 font-semibold">INFLOURA</span>

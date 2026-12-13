@@ -508,6 +508,12 @@ export const App: React.FC = () => {
       onOpenNewRunModal={() => {
         if (!isReadOnlyDemo) setIsLauncherOpen(true);
       }}
+      jarvisContext={{
+        totalCyclesCount: overviewSnapshot.cycles?.length,
+        activeCyclesCount: overviewSnapshot.cycles?.filter((c) => c.state === 'RUNNING' || c.state === 'CREATED').length,
+        topTrendTopic: overviewSignals.trends?.[0]?.topic,
+        topOpportunityTitle: overviewSignals.opportunities?.[0]?.title,
+      }}
       isReadOnly={isReadOnlyDemo}
       modals={
         <>
@@ -537,6 +543,7 @@ export const App: React.FC = () => {
                   apiHealthState={apiHealthState}
                   isLoading={isOverviewLoading}
                   isReadOnly={isReadOnlyDemo}
+                  centerStageLabel="JARVIS"
                   onOpenNewRunModal={() => { if (!isReadOnlyDemo) setIsLauncherOpen(true); }}
                   onSelectTab={handleSelectTabDirect}
                 />
