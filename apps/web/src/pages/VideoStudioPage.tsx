@@ -166,7 +166,7 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({ isReadOnly = f
   const selectedProject = projects.find((p) => p.id === selectedProjectId) ?? null;
 
   return (
-    <div className="jarvis-grid-bg rounded-2xl p-4 sm:p-6 border border-cyan-900/30 space-y-5 font-mono text-xs">
+    <div className="infloura-grid-bg rounded-2xl p-4 sm:p-6 border border-cyan-900/30 space-y-5 font-mono text-xs">
       {/* Studio HUD Header */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div>
@@ -235,7 +235,7 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({ isReadOnly = f
       )}
 
       {/* Project Overview & Creation Bar */}
-      <div className="jarvis-hud-panel rounded-xl p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+      <div className="infloura-hud-panel rounded-xl p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-3">
           <div className="flex items-center gap-2 text-cyan-300 font-semibold">
             <FolderKanban className="w-4 h-4 text-cyan-400" />
@@ -339,7 +339,7 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({ isReadOnly = f
       {/* Workspace Active Panel */}
       {subTab === 'media' && (
         isReadOnly ? (
-          <div className="jarvis-hud-panel rounded-xl p-8 text-center text-slate-400">
+          <div className="infloura-hud-panel rounded-xl p-8 text-center text-slate-400">
             Workspace Media Library and quotas are unavailable in the public read-only demo.
           </div>
         ) : (
@@ -365,7 +365,7 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({ isReadOnly = f
             onRefresh={refreshAll}
           />
         ) : (
-          <div className="jarvis-hud-panel rounded-xl p-8 text-center text-slate-400">
+          <div className="infloura-hud-panel rounded-xl p-8 text-center text-slate-400">
             Create or select a video project above to inspect scene plans and edit timeline clips.
           </div>
         )
@@ -383,7 +383,7 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({ isReadOnly = f
             onRefresh={refreshAll}
           />
         ) : (
-          <div className="jarvis-hud-panel rounded-xl p-8 text-center text-slate-400">
+          <div className="infloura-hud-panel rounded-xl p-8 text-center text-slate-400">
             Create or select a video project above to authorize renders, preview MP4 outputs, or review evaluations.
           </div>
         )

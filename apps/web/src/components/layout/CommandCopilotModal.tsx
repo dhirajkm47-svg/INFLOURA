@@ -10,7 +10,7 @@ import {
 } from 'lucide-react';
 import type { NavTab, ApiHealthState } from './Navbar.js';
 
-export interface JarvisTelemetryContext {
+export interface InflouraCopilotContext {
   readonly apiHealthState: ApiHealthState;
   readonly isReadOnly: boolean;
   readonly activeCyclesCount?: number | undefined;
@@ -20,10 +20,10 @@ export interface JarvisTelemetryContext {
   readonly topOpportunityTitle?: string | undefined;
 }
 
-export interface JarvisAssistantModalProps {
+export interface CommandCopilotModalProps {
   readonly isOpen: boolean;
   readonly onClose: () => void;
-  readonly telemetry: JarvisTelemetryContext;
+  readonly telemetry: InflouraCopilotContext;
   readonly onSelectTab: (tab: NavTab) => void;
 }
 
@@ -36,7 +36,7 @@ const QUICK_TOPICS: readonly { id: PromptTopicId; label: string }[] = [
   { id: 'safety', label: 'Verify execution safety gate' },
 ];
 
-export const JarvisAssistantModal: React.FC<JarvisAssistantModalProps> = ({
+export const CommandCopilotModal: React.FC<CommandCopilotModalProps> = ({
   isOpen,
   onClose,
   telemetry,
@@ -63,7 +63,7 @@ export const JarvisAssistantModal: React.FC<JarvisAssistantModalProps> = ({
       case 'approvals':
         return {
           title: 'Human-in-the-Loop Approval Posture',
-          summary: `${telemetry.pendingApprovalsCount ?? 0} approval request(s) currently pending review. Every stage-7 content draft requires cryptographic payload-hash verification before any execution gate can queue.`,
+          summary: `${telemetry.pendingApprovalsCount ?? 0} approval request(s) currently pending review. Every stage-7 content draft requires cryptographic payload-hash verification before completion or dry-run export.`,
           actionLabel: 'Open Approval Center',
           targetTab: 'approvals' as NavTab,
         };
@@ -79,7 +79,7 @@ export const JarvisAssistantModal: React.FC<JarvisAssistantModalProps> = ({
       case 'safety':
         return {
           title: 'Execution Gate & Access Guardrails',
-          summary: `Instagram publishing remains strictly MOCK-gated and disabled for live posting. Access mode: ${
+          summary: `Instagram publishing remains strictly MOCK-gated and CampaignBrief uses DRY_RUN_EXPORT. Access mode: ${
             telemetry.isReadOnly ? 'Public Read-Only Demo (mutations blocked with HTTP 403).' : 'Operator Session.'
           }`,
           actionLabel: 'Inspect System Health',
@@ -88,7 +88,7 @@ export const JarvisAssistantModal: React.FC<JarvisAssistantModalProps> = ({
       case 'telemetry':
       default:
         return {
-          title: 'Command Center Telemetry Snapshot',
+          title: 'INFLOURA Command Telemetry Snapshot',
           summary: `API Telemetry: ${telemetry.apiHealthState.toUpperCase()} • Running cycles: ${
             telemetry.activeCyclesCount ?? 0
           } (${telemetry.totalCyclesCount ?? 0} total) • Pending approvals: ${
@@ -107,7 +107,7 @@ export const JarvisAssistantModal: React.FC<JarvisAssistantModalProps> = ({
       className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm hud-fade-in"
       role="dialog"
       aria-modal="true"
-      aria-label="JARVIS Telemetry Co-Pilot Assistant"
+      aria-label="INFLOURA Telemetry Co-Pilot Assistant"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -125,7 +125,7 @@ export const JarvisAssistantModal: React.FC<JarvisAssistantModalProps> = ({
             </div>
             <div>
               <div className="flex items-center gap-2 font-mono text-sm font-bold text-white tracking-wider">
-                <span>JARVIS TELEMETRY CO-PILOT</span>
+                <span>INFLOURA TELEMETRY CO-PILOT</span>
                 <span className="px-1.5 py-0.5 rounded border border-cyan-500/40 bg-cyan-950/70 text-[9px] text-cyan-300">
                   STANDBY
                 </span>
@@ -138,7 +138,7 @@ export const JarvisAssistantModal: React.FC<JarvisAssistantModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close JARVIS Co-Pilot"
+            aria-label="Close INFLOURA Co-Pilot"
             className="p-1.5 rounded-lg border border-slate-700/70 text-slate-400 hover:text-white hover:border-cyan-400/50 transition-colors"
           >
             <X className="w-4 h-4" />

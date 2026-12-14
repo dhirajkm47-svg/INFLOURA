@@ -120,7 +120,7 @@ export const MediaLibraryPanel: React.FC<MediaLibraryPanelProps> = ({
   return (
     <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 font-mono text-xs">
       {/* Left: Quota + Uploader + Linked Assets */}
-      <div className="jarvis-hud-panel rounded-xl p-4 space-y-4">
+      <div className="infloura-hud-panel rounded-xl p-4 space-y-4">
         <div className="flex items-center justify-between">
           <span className="text-cyan-300 font-semibold uppercase tracking-wider flex items-center gap-2">
             <HardDrive className="w-4 h-4 text-cyan-400" />
@@ -208,7 +208,7 @@ export const MediaLibraryPanel: React.FC<MediaLibraryPanelProps> = ({
       </div>
 
       {/* Right 2 cols: Workspace Asset Inventory */}
-      <div className="lg:col-span-2 jarvis-hud-panel rounded-xl p-4 space-y-3">
+      <div className="lg:col-span-2 infloura-hud-panel rounded-xl p-4 space-y-3">
         <div className="flex items-center justify-between">
           <span className="text-cyan-300 font-semibold uppercase tracking-wider">
             Workspace Media Library ({assets.length})

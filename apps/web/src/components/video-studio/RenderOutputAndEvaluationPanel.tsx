@@ -172,7 +172,7 @@ export const RenderOutputAndEvaluationPanel: React.FC<RenderOutputAndEvaluationP
     <div className="space-y-4 font-mono text-xs">
       {/* Explicit Authorization + Render Queue */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <div className="jarvis-hud-panel rounded-xl p-4 space-y-3">
+        <div className="infloura-hud-panel rounded-xl p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-cyan-300 font-semibold uppercase tracking-wider">
               Render Queue & Explicit Authorization
@@ -251,7 +251,7 @@ export const RenderOutputAndEvaluationPanel: React.FC<RenderOutputAndEvaluationP
         </div>
 
         {/* Rendered Outputs + Player */}
-        <div className="jarvis-hud-panel rounded-xl p-4 space-y-3">
+        <div className="infloura-hud-panel rounded-xl p-4 space-y-3">
           <div className="flex items-center justify-between">
             <span className="text-cyan-300 font-semibold uppercase tracking-wider">
               Rendered MP4 Outputs ({renders.length})
@@ -319,7 +319,7 @@ export const RenderOutputAndEvaluationPanel: React.FC<RenderOutputAndEvaluationP
       </div>
 
       {/* Quality Evaluation & Evidence Matrix + Controlled Re-Edits */}
-      <div className="jarvis-hud-panel rounded-xl p-4 space-y-4">
+      <div className="infloura-hud-panel rounded-xl p-4 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="text-cyan-300 font-semibold uppercase tracking-wider">
             Quality Evaluation & Evidence Disclosure

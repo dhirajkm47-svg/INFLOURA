@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { ShieldAlert } from 'lucide-react';
 import { Navbar, type NavTab, type ApiHealthState } from './Navbar.js';
 import { GalacticBackdrop } from './GalacticBackdrop.js';
-import { JarvisAssistantModal, type JarvisTelemetryContext } from './JarvisAssistantModal.js';
+import { CommandCopilotModal, type InflouraCopilotContext } from './CommandCopilotModal.js';
 import {
   CommandSidebar,
   SIDEBAR_NAV_ITEMS,
@@ -18,8 +18,14 @@ export interface CommandShellProps {
   pendingApprovalsCount?: number | undefined;
   apiHealthState: ApiHealthState;
   onOpenNewRunModal: () => void;
-  jarvisContext?: Partial<JarvisTelemetryContext> | undefined;
+  copilotContext?: Partial<InflouraCopilotContext> | undefined;
   isReadOnly?: boolean | undefined;
+  workspaceId?: string | undefined;
+  onChangeWorkspaceId?: ((wsId: string) => void) | undefined;
+  operatorSubject?: string | null | undefined;
+  operatorRole?: string | null | undefined;
+  onOpenAuthModal?: (() => void) | undefined;
+  onSignOut?: (() => void) | undefined;
   children: React.ReactNode;
   modals?: React.ReactNode | undefined;
 }
@@ -32,12 +38,18 @@ export const CommandShell: React.FC<CommandShellProps> = ({
   pendingApprovalsCount = 0,
   apiHealthState,
   onOpenNewRunModal,
-  jarvisContext,
+  copilotContext,
   isReadOnly = false,
+  workspaceId = 'default',
+  onChangeWorkspaceId,
+  operatorSubject = null,
+  operatorRole = null,
+  onOpenAuthModal,
+  onSignOut,
   children,
   modals,
 }) => {
-  const [jarvisOpen, setJarvisOpen] = useState(false);
+  const [copilotOpen, setCopilotOpen] = useState(false);
 
   const resolvedSidebarId: SidebarNavId =
     activeSidebarId ??
@@ -71,8 +83,14 @@ export const CommandShell: React.FC<CommandShellProps> = ({
         pendingApprovalsCount={pendingApprovalsCount}
         apiHealthState={apiHealthState}
         onOpenNewRunModal={onOpenNewRunModal}
-        onOpenJarvis={() => setJarvisOpen(true)}
+        onOpenCopilot={() => setCopilotOpen(true)}
         isReadOnly={isReadOnly}
+        workspaceId={workspaceId}
+        onChangeWorkspaceId={onChangeWorkspaceId}
+        operatorSubject={operatorSubject}
+        operatorRole={operatorRole}
+        onOpenAuthModal={onOpenAuthModal}
+        onSignOut={onSignOut}
       />
 
       <div className="relative z-10 flex-1 flex w-full max-w-[1600px] mx-auto">
@@ -91,7 +109,7 @@ export const CommandShell: React.FC<CommandShellProps> = ({
               pendingApprovalsCount={pendingApprovalsCount}
               isReadOnly={isReadOnly}
               onSelectItem={handleSidebarSelect}
-              onAskJarvis={() => setJarvisOpen(true)}
+              onAskCopilot={() => setCopilotOpen(true)}
             />
           </div>
         </aside>
@@ -106,14 +124,14 @@ export const CommandShell: React.FC<CommandShellProps> = ({
       </div>
 
       {modals}
-      <JarvisAssistantModal
-        isOpen={jarvisOpen}
-        onClose={() => setJarvisOpen(false)}
+      <CommandCopilotModal
+        isOpen={copilotOpen}
+        onClose={() => setCopilotOpen(false)}
         telemetry={{
           apiHealthState,
           isReadOnly,
           pendingApprovalsCount,
-          ...jarvisContext,
+          ...copilotContext,
         }}
         onSelectTab={onSelectTab}
       />
@@ -121,9 +139,9 @@ export const CommandShell: React.FC<CommandShellProps> = ({
       <footer className="relative z-10 bg-[#02050d]/80 border-t border-cyan-500/20 py-3 text-xs font-mono text-slate-400 backdrop-blur-sm">
         <div className="max-w-[1600px] mx-auto px-4 sm:px-6 flex flex-col sm:flex-row items-center justify-between gap-2 text-center sm:text-left">
           <div className="flex flex-col sm:flex-row sm:items-center gap-1 sm:gap-2">
-            <span className="text-slate-200 font-semibold">INFLOURA</span>
+            <span className="text-slate-200 font-semibold">INFLOURA COMMAND CENTER</span>
             <span className="hidden sm:inline text-slate-600">—</span>
-            <span>AI-POWERED MARKETING INTELLIGENCE &amp; EXECUTION</span>
+            <span>AI MARKETING INTELLIGENCE &amp; EXECUTION</span>
             <span className="hidden md:inline text-cyan-400/80 text-[11px]">
               • PLAN • CREATE • APPROVE • EXECUTE
             </span>

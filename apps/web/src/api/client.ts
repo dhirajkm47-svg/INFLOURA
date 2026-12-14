@@ -52,10 +52,52 @@ export class ApiClientError extends Error {
 }
 
 export const STORAGE_KEY_API_KEY = 'infloura_operator_api_key';
+export const STORAGE_KEY_WORKSPACE_ID = 'infloura_active_workspace_id';
 
 let inMemoryApiKey: string | null = null;
+let inMemoryWorkspaceId: string | null = null;
 let currentSessionEpoch = 1;
 const unauthorizedListeners = new Set<(originEpoch?: number) => void>();
+
+/**
+ * Retrieves the active workspace ID (`x-workspace-id`), defaulting to 'default'.
+ */
+export function getStoredWorkspaceId(): string {
+  if (inMemoryWorkspaceId !== null) {
+    return inMemoryWorkspaceId;
+  }
+  if (typeof window !== 'undefined' && typeof window.sessionStorage !== 'undefined') {
+    try {
+      const stored = window.sessionStorage.getItem(STORAGE_KEY_WORKSPACE_ID);
+      if (stored !== null) {
+        inMemoryWorkspaceId = stored.trim();
+        return inMemoryWorkspaceId;
+      }
+    } catch {
+      // Storage access blocked or unavailable
+    }
+  }
+  return 'default';
+}
+
+/**
+ * Updates the active workspace ID (`x-workspace-id`) for browser-session requests.
+ */
+export function setStoredWorkspaceId(workspaceId: string | null): void {
+  const sanitized = workspaceId ? workspaceId.trim() : '';
+  inMemoryWorkspaceId = sanitized;
+  if (typeof window !== 'undefined' && typeof window.sessionStorage !== 'undefined') {
+    try {
+      if (sanitized.length > 0) {
+        window.sessionStorage.setItem(STORAGE_KEY_WORKSPACE_ID, sanitized);
+      } else {
+        window.sessionStorage.removeItem(STORAGE_KEY_WORKSPACE_ID);
+      }
+    } catch {
+      // Storage access blocked or unavailable
+    }
+  }
+}
 
 /**
  * Returns the monotonic session epoch incremented on every credential change or explicit invalidation.
@@ -163,6 +205,13 @@ export function buildAuthHeaders(
     'x-correlation-id': `ui_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
     ...customHeaders,
   };
+
+  if (headers['x-workspace-id'] === undefined) {
+    const activeWorkspace = getStoredWorkspaceId();
+    if (activeWorkspace && activeWorkspace.trim().length > 0) {
+      headers['x-workspace-id'] = activeWorkspace.trim();
+    }
+  }
 
   const apiKey = explicitApiKey !== undefined ? explicitApiKey : getStoredApiKey();
 

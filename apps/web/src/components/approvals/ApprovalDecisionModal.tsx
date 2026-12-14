@@ -1,17 +1,19 @@
 import React, { useState } from 'react';
-import { CheckCircle, XCircle } from 'lucide-react';
+import { CheckCircle, XCircle, RotateCcw } from 'lucide-react';
 import { Modal } from '../common/Modal.js';
 import { Button } from '../common/Button.js';
 import type { ApprovalRequest, ReviewFeedbackCategory } from '@infloura/schemas';
+
+export type ApprovalDecisionMode = 'approve' | 'reject' | 'request-revision';
 
 interface ApprovalDecisionModalProps {
   isOpen: boolean;
   onClose: () => void;
   request: ApprovalRequest | null;
-  mode: 'approve' | 'reject';
+  mode: ApprovalDecisionMode;
   onConfirm: (
     requestId: string,
-    mode: 'approve' | 'reject',
+    mode: ApprovalDecisionMode,
     expectedPayloadHash: string,
     feedback?: string | undefined,
     feedbackCategory?: ReviewFeedbackCategory | undefined
@@ -33,8 +35,14 @@ export const ApprovalDecisionModal: React.FC<ApprovalDecisionModalProps> = ({
   if (!request) return null;
 
   const isApprove = mode === 'approve';
+  const isRevision = mode === 'request-revision';
 
   const handleConfirm = async () => {
+    if (isRevision && !feedback.trim()) {
+      setError('Revision feedback is required when requesting a draft revision.');
+      return;
+    }
+
     setIsSubmitting(true);
     setError(null);
 
@@ -46,6 +54,7 @@ export const ApprovalDecisionModal: React.FC<ApprovalDecisionModalProps> = ({
         feedback.trim() || undefined,
         !isApprove ? feedbackCategory : undefined
       );
+      setFeedback('');
       onClose();
     } catch (err: unknown) {
       setError((err as Error)?.message || 'Failed to submit decision');
@@ -62,10 +71,18 @@ export const ApprovalDecisionModal: React.FC<ApprovalDecisionModalProps> = ({
         <div className="flex items-center gap-2">
           {isApprove ? (
             <CheckCircle className="w-5 h-5 text-emerald-400" />
+          ) : isRevision ? (
+            <RotateCcw className="w-5 h-5 text-amber-400" />
           ) : (
             <XCircle className="w-5 h-5 text-rose-400" />
           )}
-          <span>{isApprove ? 'Confirm Approval' : 'Confirm Rejection'}</span>
+          <span>
+            {isApprove
+              ? 'Confirm Draft Approval'
+              : isRevision
+              ? 'Request Draft Revision'
+              : 'Confirm Draft Rejection'}
+          </span>
         </div>
       }
       footer={
@@ -74,18 +91,23 @@ export const ApprovalDecisionModal: React.FC<ApprovalDecisionModalProps> = ({
             Cancel
           </Button>
           <Button
-            variant={isApprove ? 'primary' : 'danger'}
+            variant={isApprove ? 'primary' : isRevision ? 'outline' : 'danger'}
             onClick={handleConfirm}
             isLoading={isSubmitting}
+            data-testid={`confirm-${mode}-btn`}
           >
-            {isApprove ? 'Approve & Release to Outbox' : 'Reject Draft'}
+            {isApprove
+              ? 'Approve Draft'
+              : isRevision
+              ? 'Submit Revision Request'
+              : 'Reject Draft'}
           </Button>
         </>
       }
     >
       <div className="space-y-4">
         {error && (
-          <div className="p-3 bg-rose-950/80 border border-rose-800 rounded-lg text-rose-200 text-xs font-mono">
+          <div role="alert" className="p-3 bg-rose-950/80 border border-rose-800 rounded-lg text-rose-200 text-xs font-mono">
             {error}
           </div>
         )}
@@ -96,20 +118,22 @@ export const ApprovalDecisionModal: React.FC<ApprovalDecisionModalProps> = ({
             <span className="text-slate-200">{request.draftId}</span>
           </div>
           <div className="mt-1">
-            <span className="text-slate-500">Payload Hash: </span>
-            <span className="text-cyan-400 truncate block">{request.payloadHash}</span>
+            <span className="text-slate-500">Expected Payload Hash: </span>
+            <span className="text-cyan-400 break-all block" data-testid="modal-expected-hash">
+              {request.payloadHash}
+            </span>
           </div>
         </div>
 
         {!isApprove && (
           <div>
             <label className="block text-xs font-mono font-medium text-slate-300 mb-1.5">
-              Rejection Reason Category
+              {isRevision ? 'Revision Category' : 'Rejection Reason Category'}
             </label>
             <select
               value={feedbackCategory}
               onChange={(e) => setFeedbackCategory(e.target.value as ReviewFeedbackCategory)}
-              className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-100 font-mono focus:outline-none focus:border-rose-500"
+              className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-100 font-mono focus:outline-none focus:border-cyan-500"
             >
               <option value="BRAND_VOICE_CONCERN">BRAND_VOICE_CONCERN — Tone / brand mismatch</option>
               <option value="PRODUCT_FACT_CONCERN">PRODUCT_FACT_CONCERN — Incorrect product fact</option>
@@ -124,13 +148,20 @@ export const ApprovalDecisionModal: React.FC<ApprovalDecisionModalProps> = ({
 
         <div>
           <label className="block text-xs font-mono font-medium text-slate-300 mb-1.5">
-            Operator Feedback / Notes (Optional)
+            Operator Feedback {isRevision ? '(Required)' : '(Optional)'}
           </label>
           <textarea
             value={feedback}
             onChange={(e) => setFeedback(e.target.value)}
             rows={3}
-            placeholder={isApprove ? 'Optional sign-off notes...' : 'Explain why this draft was rejected...'}
+            data-testid="decision-feedback-input"
+            placeholder={
+              isApprove
+                ? 'Optional sign-off notes...'
+                : isRevision
+                ? 'Specify exact edits required before re-approval...'
+                : 'Explain why this draft was rejected...'
+            }
             className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-100 font-mono focus:outline-none focus:border-cyan-500 placeholder:text-slate-600"
           />
         </div>

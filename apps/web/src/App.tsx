@@ -3,6 +3,7 @@ import type {
   ApprovalRequest,
   MarketingCycle,
   MarketingOpportunity,
+  OperatorIdentity,
   TrendRecord,
 } from '@infloura/schemas';
 import { CommandShell } from './components/layout/CommandShell.js';
@@ -16,12 +17,21 @@ import { OptimizationPage } from './pages/OptimizationPage.js';
 import { SystemPage } from './pages/SystemPage.js';
 import { VideoStudioPage } from './pages/VideoStudioPage.js';
 import { CycleLauncherModal } from './components/cycles/CycleLauncherModal.js';
+import { OperatorAuthModal } from './components/auth/OperatorAuthModal.js';
 import { healthApi } from './api/health.js';
 import { approvalsApi } from './api/approvals.js';
-import { cyclesApi } from './api/cycles.js';
+import { cyclesApi, type CreateCyclePayload } from './api/cycles.js';
 import { intelligenceApi, type InstaFlowMetricsResponse } from './api/intelligence.js';
 import { authApi } from './api/auth.js';
-import { getSessionEpoch } from './api/client.js';
+import {
+  advanceSessionEpoch,
+  clearStoredApiKey,
+  getSessionEpoch,
+  getStoredApiKey,
+  getStoredWorkspaceId,
+  onUnauthorized,
+  setStoredWorkspaceId,
+} from './api/client.js';
 
 export interface OverviewSettledSnapshot {
   readonly cycles: MarketingCycle[] | null;
@@ -235,13 +245,18 @@ export const App: React.FC = () => {
   const isMountedRef = useRef<boolean>(true);
   const overviewRequestSeqRef = useRef<number>(0);
   const backgroundStatusSeqRef = useRef<number>(0);
+  const verifySeqRef = useRef<number>(0);
   const isRunsOverviewActiveRef = useRef<boolean>(false);
   const prevApiHealthRef = useRef<ApiHealthState>('checking');
 
-  // Public read-only demo session
-  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(true);
+  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() =>
+    resolveInitialAuthState(import.meta.env.DEV)
+  );
   const isAuthenticatedRef = useRef<boolean>(isAuthenticated);
   isAuthenticatedRef.current = isAuthenticated;
+  const [operatorIdentity, setOperatorIdentity] = useState<OperatorIdentity | null>(null);
+  const [isAuthModalOpen, setIsAuthModalOpen] = useState<boolean>(false);
+  const [workspaceId, setWorkspaceId] = useState<string>(() => getStoredWorkspaceId());
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -383,10 +398,50 @@ export const App: React.FC = () => {
     }
   }, [fetchOverviewData]);
 
-  const applyPublicDemoIdentity = useCallback(() => {
+  const resetSessionState = useCallback(() => {
+    clearStoredApiKey();
+    advanceSessionEpoch();
+    const invalidated = createInvalidatedSessionOverviewState(overviewRequestSeqRef.current);
+    overviewRequestSeqRef.current = invalidated.nextRequestSeq;
+    backgroundStatusSeqRef.current++;
+    verifySeqRef.current++;
+    isRunsOverviewActiveRef.current = invalidated.isRunsOverviewActive;
+    isAuthenticatedRef.current = invalidated.isAuthenticated;
+    setIsAuthenticated(invalidated.isAuthenticated);
+    setOperatorIdentity(invalidated.operatorIdentity);
+    setPendingApprovalsCount(invalidated.pendingApprovalsCount);
+    setOverviewSnapshot(invalidated.overviewSnapshot);
+    setOverviewSignals(EMPTY_OVERVIEW_SIGNALS);
+    setIsOverviewLoading(invalidated.isOverviewLoading);
+    setIsAuthModalOpen(invalidated.isAuthModalOpen);
+  }, []);
+
+  const applyAuthenticatedOperator = useCallback(
+    (identity: OperatorIdentity) => {
       const wasAuthenticated = isAuthenticatedRef.current;
       isAuthenticatedRef.current = true;
       setIsAuthenticated(true);
+      setOperatorIdentity(identity);
+      setIsAuthModalOpen(false);
+      if (!wasAuthenticated) {
+        setIsOverviewLoading(true);
+        backgroundStatusSeqRef.current++;
+        void checkBackgroundStatus();
+      }
+      if (isRunsOverviewActiveRef.current) {
+        void fetchOverviewData();
+      }
+    },
+    [checkBackgroundStatus, fetchOverviewData]
+  );
+
+  const applyPublicDemoIdentity = useCallback(
+    (identity: OperatorIdentity) => {
+      const wasAuthenticated = isAuthenticatedRef.current;
+      isAuthenticatedRef.current = true;
+      setIsAuthenticated(true);
+      setOperatorIdentity(identity);
+      setIsAuthModalOpen(false);
       if (!wasAuthenticated) {
         setIsOverviewLoading(true);
         backgroundStatusSeqRef.current++;
@@ -398,17 +453,103 @@ export const App: React.FC = () => {
 
   // Validate session on load (before any protected overview or background approval queries are allowed)
   const verifyCurrentSession = useCallback(async () => {
-    try {
-      const demoIdentity = await authApi.verifyDemoReadOnlySession();
-      if (demoIdentity && isMountedRef.current) applyPublicDemoIdentity();
-    } catch {
-      // Keep the public read-only shell visible even if the API is temporarily unavailable.
+    const seq = ++verifySeqRef.current;
+    const epoch = getSessionEpoch();
+    const storedKey = getStoredApiKey();
+
+    if (!import.meta.env.DEV && !getStoredApiKey()) {
+      try {
+        const demoIdentity = await authApi.verifyDemoReadOnlySession();
+        if (
+          demoIdentity &&
+          isMountedRef.current &&
+          canApplyVerificationOutcome({
+            requestSeq: seq,
+            currentSeq: verifySeqRef.current,
+            requestEpoch: epoch,
+            currentEpoch: getSessionEpoch(),
+          })
+        ) {
+          applyPublicDemoIdentity(demoIdentity);
+          return;
+        }
+      } catch {
+        // Fall through to resetSessionState()
+      }
+      if (isMountedRef.current) {
+        resetSessionState();
+      }
+      return;
     }
-  }, [applyPublicDemoIdentity]);
+
+    try {
+      const res = await authApi.verifyOperatorAccess();
+      if (
+        isMountedRef.current &&
+        canApplyVerificationOutcome({
+          requestSeq: seq,
+          currentSeq: verifySeqRef.current,
+          requestEpoch: epoch,
+          currentEpoch: getSessionEpoch(),
+        })
+      ) {
+        applyAuthenticatedOperator(res.identity);
+      }
+    } catch {
+      if (!isMountedRef.current) return;
+      if (!storedKey) {
+        try {
+          const demoIdentity = await authApi.verifyDemoReadOnlySession();
+          if (demoIdentity && isMountedRef.current) {
+            applyPublicDemoIdentity(demoIdentity);
+            return;
+          }
+        } catch {
+          // Fall through to resetSessionState()
+        }
+      }
+      resetSessionState();
+    }
+  }, [applyAuthenticatedOperator, applyPublicDemoIdentity, resetSessionState]);
 
   useEffect(() => {
     void verifyCurrentSession();
   }, [verifyCurrentSession]);
+
+  useEffect(() => {
+    const unsubscribe = onUnauthorized((originEpoch) => {
+      if (
+        !shouldAcceptSessionUnauthorizedEvent(
+          originEpoch,
+          getSessionEpoch(),
+          import.meta.env.DEV && !getStoredApiKey()
+        )
+      ) {
+        return;
+      }
+      if (!isMountedRef.current) return;
+      resetSessionState();
+    });
+    return unsubscribe;
+  }, [resetSessionState]);
+
+  const handleSignOut = useCallback(() => {
+    resetSessionState();
+  }, [resetSessionState]);
+
+  const handleChangeWorkspaceId = useCallback(
+    (nextWorkspaceId: string) => {
+      const normalized = nextWorkspaceId.trim() || 'default';
+      setStoredWorkspaceId(normalized);
+      setWorkspaceId(normalized);
+      setRunsLaunchSignal((prev) => ({ nonce: (prev?.nonce ?? 0) + 1 }));
+      void checkBackgroundStatus();
+      if (isRunsOverviewActiveRef.current) {
+        void fetchOverviewData();
+      }
+    },
+    [checkBackgroundStatus, fetchOverviewData]
+  );
 
   useEffect(() => {
     checkBackgroundStatus();
@@ -416,8 +557,10 @@ export const App: React.FC = () => {
     return () => clearInterval(interval);
   }, [checkBackgroundStatus]);
 
-  const isProductionGated = false;
-  const isReadOnlyDemo = !import.meta.env.DEV;
+  const isProductionGated = !import.meta.env.DEV && !isAuthenticated;
+  const isReadOnlyDemo =
+    operatorIdentity?.role === 'READONLY' ||
+    (!import.meta.env.DEV && !operatorIdentity?.hasOperatorAccess);
   const shouldRenderRunsOverview = shouldMountCommandOverview(isProductionGated, activeTab);
 
   useEffect(() => {
@@ -435,7 +578,7 @@ export const App: React.FC = () => {
     };
   }, [shouldRenderRunsOverview, fetchOverviewData]);
 
-  const handleLaunchCycle = async (payload: any) => {
+  const handleLaunchCycle = async (payload: CreateCyclePayload) => {
     if (isReadOnlyDemo) return;
     const createdCycle = await cyclesApi.createCycle(payload);
     setRunsLaunchSignal((prev) => ({
@@ -447,6 +590,7 @@ export const App: React.FC = () => {
     } else {
       setActiveTab('runs');
     }
+    return createdCycle;
   };
 
   const handleSelectTabDirect = useCallback((tab: NavTab) => {
@@ -508,19 +652,36 @@ export const App: React.FC = () => {
       onOpenNewRunModal={() => {
         if (!isReadOnlyDemo) setIsLauncherOpen(true);
       }}
-      jarvisContext={{
+      copilotContext={{
         totalCyclesCount: overviewSnapshot.cycles?.length,
         activeCyclesCount: overviewSnapshot.cycles?.filter((c) => c.state === 'RUNNING' || c.state === 'CREATED').length,
         topTrendTopic: overviewSignals.trends?.[0]?.topic,
         topOpportunityTitle: overviewSignals.opportunities?.[0]?.title,
       }}
       isReadOnly={isReadOnlyDemo}
+      workspaceId={workspaceId}
+      onChangeWorkspaceId={handleChangeWorkspaceId}
+      operatorSubject={operatorIdentity?.subject ?? null}
+      operatorRole={operatorIdentity?.role ?? null}
+      onOpenAuthModal={() => setIsAuthModalOpen(true)}
+      onSignOut={handleSignOut}
       modals={
         <>
           <CycleLauncherModal
             isOpen={isLauncherOpen}
             onClose={() => setIsLauncherOpen(false)}
             onSubmit={handleLaunchCycle}
+          />
+          <OperatorAuthModal
+            isOpen={isAuthModalOpen}
+            onClose={() => setIsAuthModalOpen(false)}
+            canDismiss={!isProductionGated}
+            onSuccess={(identity, ws) => {
+              setStoredWorkspaceId(ws);
+              setWorkspaceId(ws);
+              applyAuthenticatedOperator(identity);
+              setRunsLaunchSignal((prev) => ({ nonce: (prev?.nonce ?? 0) + 1 }));
+            }}
           />
         </>
       }
@@ -543,7 +704,7 @@ export const App: React.FC = () => {
                   apiHealthState={apiHealthState}
                   isLoading={isOverviewLoading}
                   isReadOnly={isReadOnlyDemo}
-                  centerStageLabel="JARVIS"
+                  centerStageLabel="INFLOURA"
                   onOpenNewRunModal={() => { if (!isReadOnlyDemo) setIsLauncherOpen(true); }}
                   onSelectTab={handleSelectTabDirect}
                 />
@@ -553,12 +714,23 @@ export const App: React.FC = () => {
                   launchRefreshNonce={runsLaunchSignal?.nonce}
                   launchedCycleId={runsLaunchSignal?.cycleId}
                   isReadOnly={isReadOnlyDemo}
+                  onOpenApprovals={() => handleSelectTabDirect('approvals')}
                 />
               </div>
             </div>
           )}
           {activeTab === 'video-studio' && <VideoStudioPage isReadOnly={isReadOnlyDemo} />}
-          {activeTab === 'approvals' && <ApprovalsPage isReadOnly={isReadOnlyDemo} />}
+          {activeTab === 'approvals' && (
+            <ApprovalsPage
+              isReadOnly={isReadOnlyDemo}
+              onDecisionComplete={() => {
+                void checkBackgroundStatus();
+                if (isRunsOverviewActiveRef.current) {
+                  void fetchOverviewData();
+                }
+              }}
+            />
+          )}
           {activeTab === 'intelligence' && (
             <IntelligencePage
               requestedSubTab={intelligenceSubTabRequest.subTab}
