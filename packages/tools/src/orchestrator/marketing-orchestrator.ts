@@ -307,8 +307,9 @@ export class MarketingOrchestrator implements IMarketingOrchestrator {
     const idempotencyKey = input.idempotencyKey ?? `cyc_idem_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
 
     // 1. Validate optional CampaignBrief and enforce execution-mode prototype boundary BEFORE lock acquisition
+    const rawBrief = input.brief ?? input.metadata?.['campaignBrief'];
     const validatedBrief =
-      input.brief !== undefined ? CampaignBriefSchema.parse(input.brief) : undefined;
+      rawBrief !== undefined ? CampaignBriefSchema.parse(rawBrief) : undefined;
     const rawExecMode = input.campaignExecutionMode ?? input.metadata?.['executionMode'];
     let resolvedCampaignExecMode: CampaignExecutionMode | undefined =
       rawExecMode !== undefined ? CampaignExecutionModeSchema.parse(rawExecMode) : undefined;

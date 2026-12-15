@@ -84,7 +84,7 @@ export async function runPrototypeE2EReadinessTests(): Promise<{
   };
 
   let testsPassed = 0;
-  const totalTests = 7;
+  const totalTests = 9;
 
   try {
     // 1. Workstream 3: Worker-disabled defaults + real HTTP bind + health/readiness probes
@@ -389,6 +389,96 @@ export async function runPrototypeE2EReadinessTests(): Promise<{
 
       const outboxCount = (await context.repositories.outbox.list()).length;
       assert.equal(outboxCount, 0);
+      testsPassed++;
+    }
+
+    // 8. Legacy cycle (without campaignBrief) persists canonical draft fields and approves cleanly (HTTP 200)
+    {
+      const legacyRes = await fetch(`${address}/v1/cycles`, {
+        method: 'POST',
+        headers: opHeaders,
+        body: JSON.stringify({
+          triggerType: 'MANUAL_OPERATOR',
+          scope: {
+            channel: 'INSTAGRAM',
+            targetAudience: 'FOUNDERS',
+            funnelStage: 'TOFU_AWARENESS',
+          },
+          idempotencyKey: 'idem_legacy_canonical_approval',
+        }),
+      });
+      assert.equal(legacyRes.status, 201);
+      const legacyCycle = ((await legacyRes.json()) as any).data;
+      assert.equal(legacyCycle.state, 'WAITING_FOR_APPROVAL');
+      assert.ok(legacyCycle.approvalRequestIds.length >= 1);
+
+      const legacyApprId = legacyCycle.approvalRequestIds[0];
+      const legacyApprRes = await fetch(`${address}/v1/approvals/${legacyApprId}`, {
+        headers: opHeaders,
+      });
+      assert.equal(legacyApprRes.status, 200);
+      const legacyAppr = ((await legacyApprRes.json()) as any).data;
+
+      const approveLegacyRes = await fetch(`${address}/v1/approvals/${legacyApprId}/approve`, {
+        method: 'POST',
+        headers: opHeaders,
+        body: JSON.stringify({
+          expectedPayloadHash: legacyAppr.payloadHash,
+          feedback: 'Legacy canonical digest verification',
+        }),
+      });
+      assert.equal(approveLegacyRes.status, 200);
+      const approveLegacyJson = (await approveLegacyRes.json()) as any;
+      assert.equal(approveLegacyJson.data.status, 'APPROVED');
+      testsPassed++;
+    }
+
+    // 9. metadata.campaignBrief without top-level brief still defaults executionMode=DRY_RUN_EXPORT and completes
+    {
+      const metaBrief = CampaignBriefSchema.parse({
+        businessName: 'MetricLeaf',
+        productSummary: 'Zero-config telemetry alerts for SaaS engineering teams.',
+        targetAudience: 'Platform engineers and SRE leads',
+        marketingObjective: 'Increase qualified workspace signups',
+        platforms: ['LINKEDIN'],
+        desiredFormats: ['POST'],
+        brandVoice: 'Concise, technical, matter-of-fact',
+        keyConstraints: ['No synthetic SLA percentages'],
+      });
+      const metaRes = await fetch(`${address}/v1/cycles`, {
+        method: 'POST',
+        headers: opHeaders,
+        body: JSON.stringify({
+          scope: {
+            channel: 'LINKEDIN',
+            targetAudience: 'PLATFORM_ENGINEERS',
+            funnelStage: 'BOFU_CONVERSION',
+          },
+          metadata: { campaignBrief: metaBrief },
+          idempotencyKey: 'idem_meta_campaign_brief',
+        }),
+      });
+      assert.equal(metaRes.status, 201);
+      const metaCycle = ((await metaRes.json()) as any).data;
+      assert.equal(metaCycle.metadata?.executionMode, 'DRY_RUN_EXPORT');
+
+      const metaStatusBefore = ((await (await fetch(`${address}/v1/cycles/${metaCycle.id}/status`, {
+        headers: opHeaders,
+      })).json()) as any).data;
+      for (const a of metaStatusBefore.approvals) {
+        const res = await fetch(`${address}/v1/approvals/${a.id}/approve`, {
+          method: 'POST',
+          headers: opHeaders,
+          body: JSON.stringify({ expectedPayloadHash: a.payloadHash }),
+        });
+        assert.equal(res.status, 200);
+      }
+      const metaStatusAfter = ((await (await fetch(`${address}/v1/cycles/${metaCycle.id}/status`, {
+        headers: opHeaders,
+      })).json()) as any).data;
+      assert.equal(metaStatusAfter.cycle.state, 'COMPLETED');
+      assert.equal(metaStatusAfter.dryRunResult?.mode, 'DRY_RUN_EXPORT');
+      assert.equal(metaStatusAfter.dryRunResult?.publishedCount, 0);
       testsPassed++;
     }
 

@@ -2207,14 +2207,28 @@ export class StageRunner {
             draftsRepo.create(
               {
                 id: draftId,
+                workspaceId:
+                  typeof cycle.metadata?.['workspaceId'] === 'string'
+                    ? (cycle.metadata['workspaceId'] as string)
+                    : null,
+                cycleId: cycle.id,
+                strategyId:
+                  typeof generatedContent?.strategyId === 'string'
+                    ? generatedContent.strategyId
+                    : null,
+                opportunityId: null,
                 platform: draftPlatform,
                 format: draftFormat,
                 status: 'PENDING_APPROVAL',
+                title: canonicalPayload.title,
                 hook: { hookText: canonicalPayload.hookText || 'Hook' },
                 body: canonicalPayload.primaryBody || 'Body',
+                caption: canonicalPayload.caption,
                 callToAction: canonicalPayload.callToActionText || 'CTA',
                 hashtags,
                 visualSuggestions,
+                structuredContent:
+                  (canonicalPayload.structuredContent as Record<string, unknown>) ?? null,
                 payloadHash: canonicalHash,
               },
               workerFencing,

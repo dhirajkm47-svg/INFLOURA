@@ -37,7 +37,7 @@ export async function runVideoEditingV1M3Tests(): Promise<{
   const membershipRepo = new SqliteWorkspaceMembershipRepository(dbInstance, { clock });
   await membershipRepo.upsertMembership({
     workspaceId: 'ws_other',
-    principalSubject: 'human_operator',
+    principalSubject: 'admin_operator',
     role: 'OPERATOR',
     isActive: true,
   });
@@ -126,7 +126,7 @@ export async function runVideoEditingV1M3Tests(): Promise<{
     const body = opRes.json();
     assert.equal(body.data.workspaceId, 'default');
     assert.equal(body.data.status, 'DRAFT');
-    assert.equal(body.data.createdBy, 'human_operator');
+    assert.equal(body.data.createdBy, 'admin_operator');
     projectId = body.data.id;
     testsPassed++;
     console.log('  [PASS] 1. Auth, VIEWER block, OPERATOR create, and untrusted body workspaceId isolation');
@@ -455,7 +455,7 @@ export async function runVideoEditingV1M3Tests(): Promise<{
     assert.equal(retried?.idempotencyKey, 'idem_retry_target_1');
 
     const evts = await jobRepo.listEventsByJobInWorkspace(retryTargetId, 'default');
-    assert.ok(evts.some((e) => e.eventType === 'OPERATOR_RETRY' && e.actorSubject === 'human_operator'));
+    assert.ok(evts.some((e) => e.eventType === 'OPERATOR_RETRY' && e.actorSubject === 'admin_operator'));
 
     // Cancel retried job -> archive project -> verify archived project rejects render & retry
     await jobRepo.cancelJob(retryTargetId, 'default', 'human_operator');
