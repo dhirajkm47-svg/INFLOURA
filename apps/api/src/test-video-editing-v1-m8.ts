@@ -27,7 +27,9 @@ import { loadConfig } from './config/index.js';
 import { createMediaRuntimeServices } from './media-runtime.js';
 import {
   ApiKeyAuthenticator,
+  CompositeAuthenticator,
   SqliteWorkspaceAuthorizationService,
+  type IAuthenticator,
 } from './security/index.js';
 
 function buildSampleMp4Bytes(): Buffer {
@@ -84,6 +86,12 @@ export async function runVideoEditingV1M8Tests(): Promise<{
     role: 'OPERATOR',
     isActive: true,
   });
+  await membershipRepo.upsertMembership({
+    workspaceId: 'ws_other',
+    principalSubject: 'admin_operator',
+    role: 'OPERATOR',
+    isActive: true,
+  });
 
   const config = loadConfig({
     NODE_ENV: 'test',
@@ -133,7 +141,23 @@ export async function runVideoEditingV1M8Tests(): Promise<{
       aiProviderRegistry: customRegistry,
       binaryResolver: createStubBinaryResolver(),
     },
-    authenticator: new ApiKeyAuthenticator({ adminKey: operatorKey, readOnlyKey }),
+    authenticator: new CompositeAuthenticator([
+      new ApiKeyAuthenticator({ adminKey, readOnlyKey }),
+      {
+        name: 'test_operator_stub',
+        async authenticate(req) {
+          const auth = req.headers.authorization;
+          const token = auth?.startsWith('Bearer ') ? auth.slice(7).trim() : (req.headers['x-api-key'] as string | undefined)?.trim();
+          if (token !== operatorKey) return null;
+          return {
+            subject: 'human_operator',
+            authMethod: 'api_key_operator',
+            scopes: ['content:read', 'content:write', 'cycles:read', 'cycles:write', 'approvals:read', 'approvals:write'],
+            metadata: { role: 'OPERATOR' },
+          };
+        },
+      } satisfies IAuthenticator,
+    ]),
     workspaceAuthService: new SqliteWorkspaceAuthorizationService(membershipRepo, { nodeEnv: 'production' }),
   });
   await app.ready();

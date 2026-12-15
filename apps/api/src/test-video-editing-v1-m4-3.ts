@@ -99,7 +99,7 @@ export async function runVideoEditingV1M43Tests(): Promise<{
   const membershipRepo = new SqliteWorkspaceMembershipRepository(dbInstance, { clock });
   await membershipRepo.upsertMembership({
     workspaceId: 'ws_other',
-    principalSubject: 'human_operator',
+    principalSubject: 'admin_operator',
     role: 'OPERATOR',
     isActive: true,
   });

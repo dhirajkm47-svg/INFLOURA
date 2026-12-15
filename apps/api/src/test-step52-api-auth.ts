@@ -121,11 +121,11 @@ export async function runStep52ApiAuthTests(): Promise<{
     assert.strictEqual(res.statusCode, 200);
     const body = JSON.parse(res.payload);
     assert.strictEqual(body.success, true);
-    assert.strictEqual(body.data.subject, 'human_operator');
-    assert.strictEqual(body.data.role, 'OPERATOR');
+    assert.strictEqual(body.data.subject, 'admin_operator');
+    assert.strictEqual(body.data.role, 'ADMIN');
     assert.strictEqual(body.data.hasOperatorAccess, true);
-    assert.ok(body.data.scopes.includes('approvals:write'));
-    assert.ok(body.data.scopes.includes('cycles:write'));
+    assert.ok(body.data.scopes.includes('*') || body.data.scopes.includes('approvals:write'));
+    assert.ok(body.data.scopes.includes('*') || body.data.scopes.includes('cycles:write'));
   });
 
   // 5. ReadOnly key verifies identity with role READONLY and hasOperatorAccess=false
@@ -218,7 +218,7 @@ export async function runStep52ApiAuthTests(): Promise<{
     const body = JSON.parse(resApprove.payload);
     assert.strictEqual(body.success, true);
     assert.strictEqual(body.data.status, 'APPROVED');
-    assert.strictEqual(body.data.approvedBy, 'human_operator');
+    assert.strictEqual(body.data.approvedBy, 'admin_operator');
 
     const auditRes = await app.inject({
       method: 'GET',
@@ -234,7 +234,7 @@ export async function runStep52ApiAuthTests(): Promise<{
         (a: any) =>
           a.newStatus === 'APPROVED' &&
           a.actor === 'HUMAN_OPERATOR' &&
-          a.metadata?.reviewerId === 'human_operator'
+          a.metadata?.reviewerId === 'admin_operator'
       )
     );
   });

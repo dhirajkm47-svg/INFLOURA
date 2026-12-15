@@ -199,11 +199,13 @@ export const cycleRoutes = (
 
         const runMode =
           request.body.executionMode === 'STEP_BY_STEP' ? 'STEP_BY_STEP' : 'AUTO_RUN_UNTIL_PAUSE';
+        const hasBrief =
+          request.body.brief !== undefined || request.body.metadata?.['campaignBrief'] !== undefined;
         const rawCampaignMode =
           request.body.campaignExecutionMode ?? request.body.metadata?.['executionMode'];
         if (
           rawCampaignMode === 'LIVE_OUTBOX' ||
-          (request.body.brief !== undefined &&
+          (hasBrief &&
             rawCampaignMode !== undefined &&
             rawCampaignMode !== 'DRY_RUN_EXPORT')
         ) {
@@ -218,7 +220,7 @@ export const cycleRoutes = (
           });
         }
         const campaignExecMode =
-          request.body.brief !== undefined
+          hasBrief
             ? 'DRY_RUN_EXPORT'
             : (request.body.campaignExecutionMode ??
               (request.body.executionMode === 'DRY_RUN_EXPORT' ? 'DRY_RUN_EXPORT' : undefined));

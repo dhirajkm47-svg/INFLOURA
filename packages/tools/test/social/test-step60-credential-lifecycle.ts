@@ -1105,7 +1105,7 @@ export async function runStep60CredentialLifecycleTests(): Promise<{
             autoInitSchema: false,
             logger: false,
             socialOptions: { vault },
-            authenticator: new ApiKeyAuthenticator({ operatorKey: 'op_tc11' }),
+            authenticator: new ApiKeyAuthenticator({ adminKey: 'op_tc11' }),
           });
 
           const discRes = await app.inject({
@@ -1275,7 +1275,7 @@ export async function runStep60CredentialLifecycleTests(): Promise<{
             dbInstance: db,
             autoInitSchema: false,
             logger: false,
-            authenticator: new ApiKeyAuthenticator({ operatorKey: 'op_tc13' }),
+            authenticator: new ApiKeyAuthenticator({ adminKey: 'op_tc13' }),
             socialOptions: {
               vault,
               stateService,
@@ -1475,7 +1475,7 @@ export async function runStep60CredentialLifecycleTests(): Promise<{
             autoInitSchema: false,
             logger: false,
             socialOptions: { vault },
-            authenticator: new ApiKeyAuthenticator({ operatorKey: 'op_tc15' }),
+            authenticator: new ApiKeyAuthenticator({ adminKey: 'op_tc15' }),
           });
 
           const rearmRes = await app.inject({
@@ -1531,7 +1531,7 @@ export async function runStep60CredentialLifecycleTests(): Promise<{
             autoInitSchema: false,
             logger: false,
             socialOptions: { vault },
-            authenticator: new ApiKeyAuthenticator({ operatorKey: 'op_tc16' }),
+            authenticator: new ApiKeyAuthenticator({ adminKey: 'op_tc16' }),
           });
 
           // Tenant B cannot disconnect, retry, or inspect reconciliations for Tenant A's accountId
@@ -1921,7 +1921,7 @@ export async function runStep60CredentialLifecycleTests(): Promise<{
             .run(seeded.credential.id);
 
           const apiKeyAuth = new ApiKeyAuthenticator({
-            operatorKey: 'op_key_21',
+            adminKey: 'op_key_21',
             readOnlyKey: 'ro_key_21',
           });
           const customAuth = new CustomScopeAuthenticator({
@@ -1950,18 +1950,26 @@ export async function runStep60CredentialLifecycleTests(): Promise<{
             authenticator: combinedAuth,
           });
 
-          // READONLY can list /accounts
+          // READONLY lacks social:read -> 403 on /accounts (preserves 32fcc39 security invariant)
           const roList = await app.inject({
             method: 'GET',
             url: '/v1/social/accounts?workspaceId=ws_tc21',
             headers: { 'x-api-key': 'ro_key_21' },
           });
-          t.strictEqual(roList.statusCode, 200);
-          const dtoText = roList.body;
+          t.strictEqual(roList.statusCode, 403);
+
+          // Explicitly scoped social:read key retains /accounts read access & ciphertext-free closed-enum DTOs
+          const scopedList = await app.inject({
+            method: 'GET',
+            url: '/v1/social/accounts?workspaceId=ws_tc21',
+            headers: { 'x-api-key': 'only_social_read' },
+          });
+          t.strictEqual(scopedList.statusCode, 200);
+          const dtoText = scopedList.body;
           t.strictEqual(dtoText.includes('encryptedAccessToken'), false);
           t.strictEqual(dtoText.includes('accessTokenIv'), false);
           t.strictEqual(dtoText.includes('accessTokenTag'), false);
-          t.strictEqual(roList.json().accounts[0].quarantineReasonCode, 'REFRESH_AMBIGUOUS_FAILURE');
+          t.strictEqual(scopedList.json().accounts[0].quarantineReasonCode, 'REFRESH_AMBIGUOUS_FAILURE');
 
           // READONLY gets 403 on /disconnect and /revocation-retry
           t.strictEqual(
