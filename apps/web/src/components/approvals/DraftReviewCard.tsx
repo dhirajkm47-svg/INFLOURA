@@ -15,25 +15,43 @@ import {
   Clock,
   Layers,
   FileCheck,
+  Pencil,
+  RotateCcw,
+  History,
+  Save,
 } from 'lucide-react';
-import type { ApprovalRequest, RenderedMediaAsset } from '@infloura/schemas';
+import type {
+  ApprovalAuditEntry,
+  ApprovalRequest,
+  ContentDraft,
+  RenderedMediaAsset,
+} from '@infloura/schemas';
 import { Badge, getStatusBadgeVariant } from '../common/Badge.js';
 import { Button } from '../common/Button.js';
 import { CodeBlock } from '../common/CodeBlock.js';
-import { draftsApi } from '../../api/drafts.js';
+import { approvalsApi } from '../../api/approvals.js';
+import { draftsApi, type PatchContentDraftResult } from '../../api/drafts.js';
 import { mediaApi } from '../../api/media.js';
 
 interface DraftReviewCardProps {
   request: ApprovalRequest;
+  draft?: ContentDraft | undefined;
+  isReadOnly?: boolean | undefined;
   onApprove: (request: ApprovalRequest) => void;
   onReject: (request: ApprovalRequest) => void;
+  onRequestRevision?: ((request: ApprovalRequest) => void) | undefined;
+  onDraftUpdated?: ((result: PatchContentDraftResult) => void) | undefined;
   onRefresh?: () => void;
 }
 
 export const DraftReviewCard: React.FC<DraftReviewCardProps> = ({
   request,
+  draft,
+  isReadOnly = false,
   onApprove,
   onReject,
+  onRequestRevision,
+  onDraftUpdated,
   onRefresh,
 }) => {
   const [showRawPayload, setShowRawPayload] = useState(false);
@@ -43,8 +61,33 @@ export const DraftReviewCard: React.FC<DraftReviewCardProps> = ({
   const [isRenderingReel, setIsRenderingReel] = useState(false);
   const [renderError, setRenderError] = useState<string | null>(null);
 
+  // Inline edit state (PATCH /v1/content-drafts/:id)
+  const [isEditing, setIsEditing] = useState(false);
+  const [editTitle, setEditTitle] = useState('');
+  const [editHookText, setEditHookText] = useState('');
+  const [editBody, setEditBody] = useState('');
+  const [editCaption, setEditCaption] = useState('');
+  const [editCta, setEditCta] = useState('');
+  const [editHashtags, setEditHashtags] = useState('');
+  const [isSavingEdit, setIsSavingEdit] = useState(false);
+  const [editError, setEditError] = useState<string | null>(null);
+  const [editNotice, setEditNotice] = useState<string | null>(null);
+
+  // Audit history state (GET /v1/approvals/:id/audit)
+  const [showAudit, setShowAudit] = useState(false);
+  const [auditEntries, setAuditEntries] = useState<ApprovalAuditEntry[] | null>(null);
+  const [isLoadingAudit, setIsLoadingAudit] = useState(false);
+  const [auditError, setAuditError] = useState<string | null>(null);
+
   const payload = request.payload as Record<string, any>;
   const isPending = request.status === 'PENDING';
+  const canEditDraft =
+    !isReadOnly &&
+    (request.status === 'PENDING' ||
+      request.status === 'REVISION_REQUESTED' ||
+      request.status === 'REJECTED');
+  const displayPlatform = draft?.platform ?? payload?.platform ?? 'INSTAGRAM';
+  const displayFormat = draft?.format ?? payload?.format ?? 'UNKNOWN';
   const mediaAsset = (payload?.mediaAsset || payload?.structuredContent?.mediaAsset) as
     | RenderedMediaAsset
     | undefined;
@@ -126,8 +169,99 @@ export const DraftReviewCard: React.FC<DraftReviewCardProps> = ({
     }
   };
 
+  const openInlineEditor = () => {
+    const initialTitle = String(draft?.title ?? payload?.title ?? '');
+    const initialHook = String(draft?.hook?.hookText ?? payload?.hookText ?? '');
+    const initialBody = String(draft?.body ?? payload?.primaryBody ?? '');
+    const initialCaption = String(draft?.caption ?? payload?.caption ?? '');
+    const initialCta = String(draft?.callToAction ?? payload?.callToActionText ?? '');
+    const tagsArray = Array.isArray(draft?.hashtags)
+      ? draft.hashtags
+      : Array.isArray(payload?.hashtags)
+      ? payload.hashtags
+      : [];
+
+    setEditTitle(initialTitle);
+    setEditHookText(initialHook);
+    setEditBody(initialBody);
+    setEditCaption(initialCaption);
+    setEditCta(initialCta);
+    setEditHashtags(tagsArray.join(', '));
+    setEditError(null);
+    setEditNotice(null);
+    setIsEditing(true);
+  };
+
+  const handleSaveEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setEditError(null);
+    setEditNotice(null);
+
+    if (!editBody.trim()) {
+      setEditError('Draft body content cannot be empty.');
+      return;
+    }
+
+    const hashtags = editHashtags
+      .split(/[,\s]+/)
+      .map((t) => t.trim())
+      .filter((t) => t.length > 0);
+
+    setIsSavingEdit(true);
+    try {
+      const result = await draftsApi.updateDraft(request.draftId, {
+        ...(editTitle.trim() ? { title: editTitle.trim() } : {}),
+        ...(editHookText.trim() ? { hook: { hookText: editHookText.trim() } } : {}),
+        body: editBody.trim(),
+        ...(editCaption.trim() ? { caption: editCaption.trim() } : {}),
+        ...(editCta.trim() ? { callToAction: editCta.trim() } : {}),
+        hashtags,
+      });
+
+      const refreshedApproval = result.createdApproval ?? result.updatedApprovals[0] ?? null;
+      const newHash = refreshedApproval?.payloadHash ?? result.draft.payloadHash;
+      setEditNotice(
+        `Draft saved cleanly. Refreshed canonical hash: ${newHash.slice(0, 16)}...`
+      );
+      setIsEditing(false);
+      onDraftUpdated?.(result);
+      onRefresh?.();
+      if (showAudit) {
+        const refreshedAudit = await approvalsApi
+          .getApprovalAudit(refreshedApproval?.id ?? request.id)
+          .catch(() => null);
+        if (refreshedAudit) setAuditEntries(refreshedAudit);
+      }
+    } catch (err: unknown) {
+      setEditError((err as Error)?.message || 'Failed to save draft edits');
+    } finally {
+      setIsSavingEdit(false);
+    }
+  };
+
+  const handleToggleAudit = async () => {
+    if (showAudit) {
+      setShowAudit(false);
+      return;
+    }
+    setShowAudit(true);
+    setIsLoadingAudit(true);
+    setAuditError(null);
+    try {
+      const entries = await approvalsApi.getApprovalAudit(request.id);
+      setAuditEntries(entries);
+    } catch (err: unknown) {
+      setAuditError((err as Error)?.message || 'Failed to load approval audit trail.');
+    } finally {
+      setIsLoadingAudit(false);
+    }
+  };
+
   return (
-    <div className="border border-slate-800 rounded-xl bg-slate-900/90 overflow-hidden shadow-lg shadow-black/30">
+    <div
+      className="border border-slate-800 rounded-xl bg-slate-900/90 overflow-hidden shadow-lg shadow-black/30"
+      data-testid={`approval-card-${request.id}`}
+    >
       {/* Header */}
       <div className="px-5 py-4 bg-slate-950 border-b border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="flex items-center gap-3">
@@ -135,34 +269,180 @@ export const DraftReviewCard: React.FC<DraftReviewCardProps> = ({
             <Sparkles className="w-4 h-4" />
           </div>
           <div>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
               <span className="font-mono font-bold text-sm text-slate-100">
                 Draft Review #{request.draftId.slice(0, 12)}
               </span>
               <Badge variant={getStatusBadgeVariant(request.status)} size="sm">
-                {request.status}
+                <span data-testid={`approval-status-${request.id}`}>{request.status}</span>
               </Badge>
+              {draft?.cycleId && (
+                <span className="text-[11px] font-mono text-slate-400">
+                  Cycle: #{draft.cycleId.slice(0, 12)}
+                </span>
+              )}
             </div>
             <p className="text-xs text-slate-400 font-mono mt-0.5">
-              Action: <span className="text-slate-300">{request.actionType}</span> | Format:{' '}
-              <span className="text-cyan-300 font-semibold">{payload?.format || 'UNKNOWN'}</span> | Submitted:{' '}
+              Platform: <span className="text-cyan-300 font-semibold">{displayPlatform}</span> | Format:{' '}
+              <span className="text-cyan-300 font-semibold">{displayFormat}</span> | Action:{' '}
+              <span className="text-slate-300">{request.actionType}</span> | Submitted:{' '}
               {new Date(request.createdAt).toLocaleString()}
             </p>
           </div>
         </div>
 
-        {/* Cryptographic Hash Badge */}
-        <div
-          className="flex items-center gap-1.5 px-2.5 py-1 bg-slate-900 border border-slate-700 rounded-lg text-xs font-mono text-slate-400"
-          title="Cryptographic Payload Hash"
-        >
-          <Hash className="w-3.5 h-3.5 text-cyan-400" />
-          <span className="text-[11px] truncate max-w-[140px]">{request.payloadHash}</span>
+        {/* Cryptographic Hash & Edit/Audit Controls */}
+        <div className="flex items-center gap-2 flex-wrap">
+          {canEditDraft && !isEditing && (
+            <Button
+              variant="outline"
+              size="sm"
+              leftIcon={<Pencil className="w-3.5 h-3.5" />}
+              onClick={openInlineEditor}
+              data-testid={`edit-draft-btn-${request.draftId}`}
+            >
+              Edit Draft
+            </Button>
+          )}
+          <Button
+            variant="ghost"
+            size="sm"
+            leftIcon={<History className="w-3.5 h-3.5" />}
+            onClick={handleToggleAudit}
+            data-testid={`toggle-audit-btn-${request.id}`}
+          >
+            {showAudit ? 'Hide Audit' : 'Audit History'}
+          </Button>
+          <div
+            className="flex items-center gap-1.5 px-2.5 py-1 bg-slate-900 border border-slate-700 rounded-lg text-xs font-mono text-slate-400"
+            title={request.payloadHash}
+          >
+            <Hash className="w-3.5 h-3.5 text-cyan-400" />
+            <span className="text-[11px] truncate max-w-[140px]" data-testid={`approval-hash-${request.id}`}>
+              {request.payloadHash}
+            </span>
+          </div>
         </div>
       </div>
 
       {/* Content Preview Body */}
       <div className="p-5 space-y-4">
+        {editNotice && (
+          <div
+            className="p-2.5 rounded-lg bg-emerald-950/50 border border-emerald-700/60 text-xs font-mono text-emerald-200"
+            data-testid={`draft-edit-notice-${request.draftId}`}
+          >
+            {editNotice}
+          </div>
+        )}
+
+        {isEditing && (
+          <form
+            onSubmit={handleSaveEdit}
+            className="p-4 rounded-xl bg-slate-950/90 border border-cyan-700/60 space-y-3"
+            data-testid={`draft-editor-${request.draftId}`}
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-mono font-bold text-cyan-300">
+                Atomic Draft Editor (PATCH /v1/content-drafts/{request.draftId.slice(0, 12)})
+              </span>
+              <span className="text-[11px] font-mono text-slate-400">
+                Saves atomically &amp; refreshes approval payloadHash
+              </span>
+            </div>
+
+            {editError && (
+              <div role="alert" className="p-2.5 bg-rose-950/80 border border-rose-800 rounded text-xs font-mono text-rose-200">
+                {editError}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[11px] font-mono text-slate-300 mb-1">Title</label>
+                <input
+                  type="text"
+                  value={editTitle}
+                  onChange={(e) => setEditTitle(e.target.value)}
+                  data-testid={`edit-title-${request.draftId}`}
+                  className="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-xs font-mono text-slate-100 focus:outline-none focus:border-cyan-500"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-mono text-slate-300 mb-1">Primary Hook</label>
+                <input
+                  type="text"
+                  value={editHookText}
+                  onChange={(e) => setEditHookText(e.target.value)}
+                  data-testid={`edit-hook-${request.draftId}`}
+                  className="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-xs font-mono text-slate-100 focus:outline-none focus:border-cyan-500"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-mono text-slate-300 mb-1">Body / Script *</label>
+              <textarea
+                rows={4}
+                value={editBody}
+                onChange={(e) => setEditBody(e.target.value)}
+                data-testid={`edit-body-${request.draftId}`}
+                className="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-xs font-mono text-slate-100 focus:outline-none focus:border-cyan-500"
+              />
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[11px] font-mono text-slate-300 mb-1">Caption</label>
+                <textarea
+                  rows={2}
+                  value={editCaption}
+                  onChange={(e) => setEditCaption(e.target.value)}
+                  data-testid={`edit-caption-${request.draftId}`}
+                  className="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-xs font-mono text-slate-100 focus:outline-none focus:border-cyan-500"
+                />
+              </div>
+              <div className="space-y-2">
+                <div>
+                  <label className="block text-[11px] font-mono text-slate-300 mb-1">Call To Action</label>
+                  <input
+                    type="text"
+                    value={editCta}
+                    onChange={(e) => setEditCta(e.target.value)}
+                    data-testid={`edit-cta-${request.draftId}`}
+                    className="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-xs font-mono text-slate-100 focus:outline-none focus:border-cyan-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-mono text-slate-300 mb-1">Hashtags (comma-separated)</label>
+                  <input
+                    type="text"
+                    value={editHashtags}
+                    onChange={(e) => setEditHashtags(e.target.value)}
+                    className="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-xs font-mono text-slate-100 focus:outline-none focus:border-cyan-500"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2">
+              <Button variant="outline" size="sm" onClick={() => setIsEditing(false)} disabled={isSavingEdit}>
+                Cancel
+              </Button>
+              <Button
+                variant="primary"
+                size="sm"
+                type="submit"
+                isLoading={isSavingEdit}
+                leftIcon={<Save className="w-3.5 h-3.5" />}
+                data-testid={`save-draft-btn-${request.draftId}`}
+              >
+                Save Edits &amp; Refresh Hash
+              </Button>
+            </div>
+          </form>
+        )}
+
         {/* Title / Hook Preview */}
         {payload?.title && (
           <div>
@@ -418,6 +698,51 @@ export const DraftReviewCard: React.FC<DraftReviewCardProps> = ({
           />
         )}
 
+        {/* Audit History Panel */}
+        {showAudit && (
+          <div
+            className="p-3.5 bg-slate-950 border border-slate-800 rounded-lg space-y-2 text-xs font-mono"
+            data-testid={`audit-history-panel-${request.id}`}
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-cyan-300 font-semibold flex items-center gap-1.5">
+                <History className="w-3.5 h-3.5" />
+                Approval Audit Trail ({auditEntries?.length ?? 0} entries)
+              </span>
+            </div>
+            {isLoadingAudit ? (
+              <div className="text-slate-400">Loading audit history...</div>
+            ) : auditError ? (
+              <div className="text-rose-300">{auditError}</div>
+            ) : !auditEntries || auditEntries.length === 0 ? (
+              <div className="text-slate-500">No audit transitions recorded yet.</div>
+            ) : (
+              <div className="space-y-1.5 max-h-48 overflow-y-auto">
+                {auditEntries.map((entry) => (
+                  <div key={entry.id} className="px-2.5 py-1.5 rounded bg-slate-900 border border-slate-800/80 flex flex-col gap-0.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span>
+                        <span className="text-slate-400">{entry.previousStatus}</span>
+                        <span className="text-cyan-400 mx-1">&rarr;</span>
+                        <span className="text-slate-100 font-semibold">{entry.newStatus}</span>
+                        <span className="text-slate-500 ml-2">({entry.actor})</span>
+                      </span>
+                      <span className="text-[10px] text-slate-500">
+                        {new Date(entry.createdAt).toLocaleString()}
+                      </span>
+                    </div>
+                    {entry.metadata && Object.keys(entry.metadata).length > 0 && (
+                      <div className="text-[10px] text-slate-400 truncate">
+                        {JSON.stringify(entry.metadata)}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
         {/* Reviewer Feedback / Decisions info if not pending */}
         {request.reviewerFeedback && (
           <div className="p-3 bg-slate-950 border border-slate-800 rounded-lg text-xs font-mono">
@@ -434,27 +759,43 @@ export const DraftReviewCard: React.FC<DraftReviewCardProps> = ({
 
       {/* Decision Footer */}
       {isPending && (
-        <div className="px-5 py-3.5 bg-slate-950 border-t border-slate-800 flex items-center justify-between gap-3">
+        <div className="px-5 py-3.5 bg-slate-950 border-t border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <span className="text-xs text-slate-400 font-mono flex items-center gap-1.5">
             <Eye className="w-3.5 h-3.5 text-cyan-400" />
-            Human approval required to release to Execution Gateway
+            Human approval required before dry-run export / execution gate
           </span>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
+            {onRequestRevision && (
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={isReadOnly}
+                leftIcon={<RotateCcw className="w-4 h-4 text-amber-400" />}
+                onClick={() => onRequestRevision(request)}
+                data-testid={`request-revision-btn-${request.id}`}
+              >
+                Request Revision
+              </Button>
+            )}
             <Button
               variant="danger"
               size="sm"
+              disabled={isReadOnly}
               leftIcon={<XCircle className="w-4 h-4" />}
               onClick={() => onReject(request)}
+              data-testid={`reject-btn-${request.id}`}
             >
               Reject Draft
             </Button>
             <Button
               variant="primary"
               size="sm"
+              disabled={isReadOnly}
               leftIcon={<CheckCircle className="w-4 h-4" />}
               onClick={() => onApprove(request)}
+              data-testid={`approve-btn-${request.id}`}
             >
-              Approve for Publishing
+              Approve Draft
             </Button>
           </div>
         </div>

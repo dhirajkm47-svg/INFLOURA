@@ -1,26 +1,38 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
   CheckCircle2,
   RefreshCw,
   Filter,
+  FileText,
 } from 'lucide-react';
-import type { ApprovalRequest, ReviewFeedbackCategory } from '@infloura/schemas';
+import type { ApprovalRequest, ContentDraft, ReviewFeedbackCategory } from '@infloura/schemas';
 import { approvalsApi } from '../api/approvals.js';
+import { draftsApi, type PatchContentDraftResult } from '../api/drafts.js';
 import { Button } from '../components/common/Button.js';
-import { Badge } from '../components/common/Badge.js';
+import { Badge, getStatusBadgeVariant } from '../components/common/Badge.js';
 import { HudPanel } from '../components/hud/HudPanel.js';
 import { StatusStateBanner } from '../components/hud/StatusStateBanner.js';
 import { HudReveal } from '../components/hud/MotionPrimitive.js';
 import { DraftReviewCard } from '../components/approvals/DraftReviewCard.js';
-import { ApprovalDecisionModal } from '../components/approvals/ApprovalDecisionModal.js';
+import {
+  ApprovalDecisionModal,
+  type ApprovalDecisionMode,
+} from '../components/approvals/ApprovalDecisionModal.js';
 
 export interface ApprovalsPageProps {
   isReadOnly?: boolean | undefined;
+  onDecisionComplete?: (() => void) | undefined;
 }
 
-export const ApprovalsPage: React.FC<ApprovalsPageProps> = ({ isReadOnly = false }) => {
+export const ApprovalsPage: React.FC<ApprovalsPageProps> = ({
+  isReadOnly = false,
+  onDecisionComplete,
+}) => {
   const [approvals, setApprovals] = useState<ApprovalRequest[]>([]);
-  const [statusFilter, setStatusFilter] = useState<'ALL' | 'PENDING' | 'APPROVED' | 'REJECTED'>('ALL');
+  const [drafts, setDrafts] = useState<ContentDraft[]>([]);
+  const [statusFilter, setStatusFilter] = useState<
+    'ALL' | 'PENDING' | 'REVISION_REQUESTED' | 'APPROVED' | 'REJECTED'
+  >('ALL');
   const [isLoading, setIsLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -28,17 +40,21 @@ export const ApprovalsPage: React.FC<ApprovalsPageProps> = ({ isReadOnly = false
   // Modal State
   const [decisionModalOpen, setDecisionModalOpen] = useState(false);
   const [selectedRequest, setSelectedRequest] = useState<ApprovalRequest | null>(null);
-  const [decisionMode, setDecisionMode] = useState<'approve' | 'reject'>('approve');
+  const [decisionMode, setDecisionMode] = useState<ApprovalDecisionMode>('approve');
 
   const fetchApprovals = useCallback(
     async (quiet = false) => {
       if (!quiet) setIsRefreshing(true);
       try {
-        const data = await approvalsApi.listApprovals({
-          status: statusFilter === 'ALL' ? undefined : statusFilter,
-          limit: 50,
-        });
-        setApprovals(data);
+        const [approvalData, draftData] = await Promise.all([
+          approvalsApi.listApprovals({
+            status: statusFilter === 'ALL' ? undefined : statusFilter,
+            limit: 50,
+          }),
+          draftsApi.listDrafts({ limit: 100 }).catch(() => [] as ContentDraft[]),
+        ]);
+        setApprovals(approvalData);
+        setDrafts(draftData);
         setError(null);
       } catch (err: unknown) {
         setError((err as Error)?.message || 'Failed to fetch approvals');
@@ -49,6 +65,14 @@ export const ApprovalsPage: React.FC<ApprovalsPageProps> = ({ isReadOnly = false
     },
     [statusFilter]
   );
+
+  const draftsById = useMemo(() => {
+    const map = new Map<string, ContentDraft>();
+    for (const d of drafts) {
+      map.set(d.id, d);
+    }
+    return map;
+  }, [drafts]);
 
   useEffect(() => {
     fetchApprovals();
@@ -74,9 +98,44 @@ export const ApprovalsPage: React.FC<ApprovalsPageProps> = ({ isReadOnly = false
     setDecisionModalOpen(true);
   };
 
+  const handleOpenRevisionModal = (request: ApprovalRequest) => {
+    if (isReadOnly) {
+      setError('Public read-only demo: revision requests are disabled.');
+      return;
+    }
+    setSelectedRequest(request);
+    setDecisionMode('request-revision');
+    setDecisionModalOpen(true);
+  };
+
+  const handleDraftUpdated = useCallback(
+    (result: PatchContentDraftResult) => {
+      setDrafts((prev) => {
+        const next = prev.map((d) => (d.id === result.draft.id ? result.draft : d));
+        return next.some((d) => d.id === result.draft.id) ? next : [result.draft, ...next];
+      });
+      setApprovals((prev) => {
+        let next = prev;
+        if (result.updatedApprovals.length > 0) {
+          const updatedMap = new Map(result.updatedApprovals.map((a) => [a.id, a]));
+          next = next.map((a) => updatedMap.get(a.id) ?? a);
+        }
+        if (result.createdApproval) {
+          const exists = next.some((a) => a.id === result.createdApproval!.id);
+          next = exists
+            ? next.map((a) => (a.id === result.createdApproval!.id ? result.createdApproval! : a))
+            : [result.createdApproval!, ...next];
+        }
+        return next;
+      });
+      onDecisionComplete?.();
+    },
+    [onDecisionComplete]
+  );
+
   const handleConfirmDecision = async (
     requestId: string,
-    mode: 'approve' | 'reject',
+    mode: ApprovalDecisionMode,
     expectedPayloadHash: string,
     feedback?: string,
     feedbackCategory?: ReviewFeedbackCategory
@@ -89,6 +148,12 @@ export const ApprovalsPage: React.FC<ApprovalsPageProps> = ({ isReadOnly = false
         expectedPayloadHash,
         feedback,
       });
+    } else if (mode === 'request-revision') {
+      await approvalsApi.requestRevision(requestId, {
+        expectedPayloadHash,
+        feedback: feedback ?? '',
+        feedbackCategory,
+      });
     } else {
       await approvalsApi.reject(requestId, {
         expectedPayloadHash,
@@ -97,6 +162,7 @@ export const ApprovalsPage: React.FC<ApprovalsPageProps> = ({ isReadOnly = false
       });
     }
     await fetchApprovals(true);
+    onDecisionComplete?.();
   };
 
   const pendingCount = approvals.filter((a) => a.status === 'PENDING').length;
@@ -125,12 +191,13 @@ export const ApprovalsPage: React.FC<ApprovalsPageProps> = ({ isReadOnly = false
               className="flex items-center gap-1 bg-hud-surface/90 border border-slate-700/90 rounded-lg p-1 text-xs font-mono"
             >
               <Filter className="w-3.5 h-3.5 text-slate-400 ml-1.5" aria-hidden="true" />
-              {(['ALL', 'PENDING', 'APPROVED', 'REJECTED'] as const).map((st) => (
+              {(['ALL', 'PENDING', 'REVISION_REQUESTED', 'APPROVED', 'REJECTED'] as const).map((st) => (
                 <button
                   key={st}
                   type="button"
                   onClick={() => setStatusFilter(st)}
                   aria-pressed={statusFilter === st}
+                  data-testid={`approval-filter-${st}`}
                   className={`px-2.5 py-1 rounded-md transition-colors ${
                     statusFilter === st
                       ? 'bg-cyan-500 text-slate-950 font-bold'
@@ -172,6 +239,45 @@ export const ApprovalsPage: React.FC<ApprovalsPageProps> = ({ isReadOnly = false
         />
       )}
 
+      {/* Persisted Content Drafts Summary (GET /v1/content-drafts) */}
+      {!isLoading && drafts.length > 0 && (
+        <HudReveal delayMs={30}>
+          <HudPanel
+            tone="cyan"
+            classification="CONTENT DRAFT REGISTRY"
+            title={
+              <div className="flex items-center gap-2 text-xs font-mono">
+                <FileText className="w-4 h-4 text-cyan-400" />
+                <span>Persisted Content Drafts ({drafts.length})</span>
+              </div>
+            }
+          >
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5 text-xs font-mono" data-testid="persisted-drafts-registry">
+              {drafts.slice(0, 12).map((d) => (
+                <div
+                  key={d.id}
+                  className="p-2.5 rounded-lg bg-slate-950/75 border border-slate-800 space-y-1"
+                  data-testid={`persisted-draft-item-${d.id}`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-cyan-300 font-semibold truncate">
+                      {d.platform} × {d.format}
+                    </span>
+                    <Badge variant={getStatusBadgeVariant(d.status)} size="sm">
+                      {d.status}
+                    </Badge>
+                  </div>
+                  <div className="text-slate-200 truncate">{d.title || d.hook.hookText}</div>
+                  <div className="text-[10px] text-slate-500 truncate">
+                    Draft #{d.id.slice(0, 10)} · Hash {d.payloadHash.slice(0, 12)}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </HudPanel>
+        </HudReveal>
+      )}
+
       {/* Approvals List */}
       <HudReveal delayMs={50}>
         {isLoading ? (
@@ -200,9 +306,16 @@ export const ApprovalsPage: React.FC<ApprovalsPageProps> = ({ isReadOnly = false
               <DraftReviewCard
                 key={req.id}
                 request={req}
+                draft={draftsById.get(req.draftId)}
+                isReadOnly={isReadOnly}
                 onApprove={handleOpenApproveModal}
                 onReject={handleOpenRejectModal}
-                onRefresh={() => fetchApprovals(true)}
+                onRequestRevision={handleOpenRevisionModal}
+                onDraftUpdated={handleDraftUpdated}
+                onRefresh={() => {
+                  void fetchApprovals(true);
+                  onDecisionComplete?.();
+                }}
               />
             ))}
           </div>

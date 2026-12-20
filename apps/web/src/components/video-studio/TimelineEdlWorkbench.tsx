@@ -184,7 +184,7 @@ export const TimelineEdlWorkbench: React.FC<TimelineEdlWorkbenchProps> = ({
   return (
     <div className="space-y-4 font-mono text-xs">
       {/* AI ScenePlan Proposal Console */}
-      <div className="jarvis-hud-panel rounded-xl p-4 space-y-3">
+      <div className="infloura-hud-panel rounded-xl p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="text-cyan-300 font-semibold uppercase tracking-wider flex items-center gap-2">
             <Sparkles className="w-4 h-4 text-cyan-400" />
@@ -258,7 +258,7 @@ export const TimelineEdlWorkbench: React.FC<TimelineEdlWorkbenchProps> = ({
       </div>
 
       {/* Deterministic EDL Timeline & Track Editor */}
-      <div className="jarvis-hud-panel rounded-xl p-4 space-y-4">
+      <div className="infloura-hud-panel rounded-xl p-4 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <Clapperboard className="w-4 h-4 text-cyan-400" />

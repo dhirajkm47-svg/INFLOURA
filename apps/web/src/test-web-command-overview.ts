@@ -792,7 +792,9 @@ export async function runWebCommandOverviewTests(): Promise<{
     );
     assert.ok(shellHtml.includes('<aside'), 'Reference transformation must include left sidebar');
     assert.ok(shellHtml.includes('All Systems Operational'));
-    assert.ok(shellHtml.includes('AI-Powered Marketing Intelligence &amp; Execution'));
+    assert.ok(shellHtml.includes('INFLOURA COMMAND CENTER'));
+    assert.ok(shellHtml.includes('AI MARKETING INTELLIGENCE &amp; EXECUTION'));
+    assert.ok(shellHtml.includes('PLAN • CREATE • APPROVE • EXECUTE'));
     assert.ok(shellHtml.includes('Standby telemetry link'));
     assert.ok(shellHtml.includes('Active Campaigns'));
     assert.ok(shellHtml.includes('Approvals Pending'));

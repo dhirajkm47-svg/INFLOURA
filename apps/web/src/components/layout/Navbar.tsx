@@ -1,10 +1,13 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
   Bell,
-  Hexagon,
+  ChevronDown,
   Plus,
   Menu,
   X,
+  KeyRound,
+  LogOut,
+  Building2,
 } from 'lucide-react';
 import { Button } from '../common/Button.js';
 import { Badge, type BadgeVariant } from '../common/Badge.js';
@@ -110,7 +113,14 @@ export interface NavbarProps {
   pendingApprovalsCount?: number | undefined;
   apiHealthState?: ApiHealthState | undefined;
   onOpenNewRunModal: () => void;
+  onOpenCopilot?: (() => void) | undefined;
   isReadOnly?: boolean | undefined;
+  workspaceId?: string | undefined;
+  onChangeWorkspaceId?: ((wsId: string) => void) | undefined;
+  operatorSubject?: string | null | undefined;
+  operatorRole?: string | null | undefined;
+  onOpenAuthModal?: (() => void) | undefined;
+  onSignOut?: (() => void) | undefined;
 }
 
 export const Navbar: React.FC<NavbarProps> = ({
@@ -121,9 +131,21 @@ export const Navbar: React.FC<NavbarProps> = ({
   pendingApprovalsCount = 0,
   apiHealthState = 'checking',
   onOpenNewRunModal,
+  onOpenCopilot,
   isReadOnly = false,
+  workspaceId = 'default',
+  onChangeWorkspaceId,
+  operatorSubject = null,
+  operatorRole = null,
+  onOpenAuthModal,
+  onSignOut,
 }) => {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+  const [workspaceDraft, setWorkspaceDraft] = useState(workspaceId);
+  useEffect(() => {
+    setWorkspaceDraft(workspaceId);
+  }, [workspaceId]);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const drawerCloseRef = useRef<HTMLButtonElement | null>(null);
   const drawerRef = useRef<HTMLDivElement | null>(null);
@@ -216,10 +238,10 @@ export const Navbar: React.FC<NavbarProps> = ({
 
   return (
     <header className="sticky top-0 z-40">
-      <div className="relative bg-gradient-to-b from-[#07142b]/95 via-[#050d1f]/90 to-[#040917]/88 border-b border-cyan-400/30 backdrop-blur-xl shadow-[0_10px_36px_rgba(6,182,212,0.16)]">
+      <div className="relative bg-gradient-to-b from-[#02050d]/82 via-[#03091a]/52 to-transparent border-b border-cyan-400/20 backdrop-blur-sm">
         <span
           aria-hidden="true"
-          className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-cyan-300/70 to-transparent"
+          className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-cyan-300/65 to-transparent"
         />
         <div className="max-w-[1600px] mx-auto px-4 sm:px-6">
           <div className="flex items-center justify-between h-16 gap-3">
@@ -242,25 +264,35 @@ export const Navbar: React.FC<NavbarProps> = ({
                 onClick={() => onSelectTab('runs')}
                 className="flex items-center gap-3 text-left rounded-lg py-1 pr-2 hover:opacity-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/75 transition-opacity min-w-0"
               >
-                <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-cyan-300 via-sky-500 to-violet-600 flex items-center justify-center shadow-[0_0_24px_rgba(34,211,238,0.55)] border border-cyan-200/40 flex-shrink-0">
-                  <Hexagon className="w-5 h-5 text-slate-950 stroke-[2.3]" />
+                <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-cyan-400/20 via-sky-500/25 to-violet-600/25 flex items-center justify-center shadow-[0_0_24px_rgba(34,211,238,0.48)] border border-cyan-300/50 flex-shrink-0">
+                  <svg viewBox="0 0 32 32" className="w-7 h-7" aria-hidden="true">
+                    <defs>
+                      <linearGradient id="inflouraMarkGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+                        <stop offset="0%" stopColor="#67e8f9" />
+                        <stop offset="100%" stopColor="#38bdf8" />
+                      </linearGradient>
+                    </defs>
+                    <path d="M16 4 L27 11 L21 15 L16 11.5 L11 15 L5 11 Z" fill="url(#inflouraMarkGrad)" />
+                    <path d="M5 17 L16 24 L27 17 L23 24 L16 28 L9 24 Z" fill="#22d3ee" opacity="0.88" />
+                    <path d="M10 16 L22 16" stroke="#a5f3fc" strokeWidth="2.4" strokeLinecap="round" />
+                  </svg>
                 </div>
                 <div className="min-w-0 overflow-hidden">
-                  <div className="font-bold text-base sm:text-lg tracking-[0.16em] text-white flex items-center gap-2 font-mono drop-shadow-[0_0_10px_rgba(34,211,238,0.35)]">
-                    <span className="truncate">INFLOURA</span>
-                    <span className="hidden xl:inline-block text-[10px] font-semibold uppercase tracking-widest px-2 py-0.5 bg-cyan-950/90 text-cyan-200 border border-cyan-400/50 rounded-full whitespace-nowrap shadow-[0_0_12px_rgba(34,211,238,0.25)]">
-                      COMMAND CENTER
+                  <div className="font-bold text-base sm:text-lg tracking-[0.16em] text-white flex items-center gap-2 font-mono drop-shadow-[0_0_12px_rgba(34,211,238,0.45)]">
+                    <span className="truncate">INFLOURA COMMAND CENTER</span>
+                    <span className="hidden xl:inline-block text-[9px] font-semibold uppercase tracking-widest px-2 py-0.5 bg-cyan-950/75 text-cyan-200 border border-cyan-400/45 rounded-full whitespace-nowrap">
+                      PLAN • CREATE • APPROVE • EXECUTE
                     </span>
                   </div>
-                  <p className="hidden lg:block text-[11px] text-cyan-200/80 truncate">
-                    AI-Powered Marketing Intelligence &amp; Execution
+                  <p className="hidden lg:block text-[11px] text-cyan-100/80 truncate">
+                    AI MARKETING INTELLIGENCE &amp; EXECUTION
                   </p>
                 </div>
               </button>
             </div>
 
-            {/* Right Status, Notification Bell & Cycle Trigger */}
-            <div className="flex items-center gap-2 sm:gap-3 flex-shrink-0">
+            {/* Right Status, Notification Bell, Operator Pill & Cycle Trigger */}
+            <div className="flex items-center gap-2 sm:gap-2.5 flex-shrink-0 relative">
               <div className="hidden lg:flex items-center">
                 <Badge variant={healthMeta.variant} size="sm" pulse={healthMeta.pulse}>
                   <span>{healthMeta.operationalLabel}</span>
@@ -272,7 +304,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                 onClick={() => onSelectTab('approvals')}
                 aria-label={`Approval Center notifications (${pendingApprovalsCount} pending)`}
                 title={`${pendingApprovalsCount} pending HITL approval request(s)`}
-                className="relative p-2 rounded-xl border border-slate-700/80 bg-slate-900/85 text-slate-300 hover:text-cyan-200 hover:border-cyan-500/50 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/80"
+                className="relative p-2 rounded-full border border-cyan-400/35 bg-[#061126]/75 text-slate-200 hover:text-cyan-200 hover:border-cyan-300/70 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/80"
               >
                 <Bell className="w-4 h-4" />
                 {pendingApprovalsCount > 0 && (
@@ -282,7 +314,101 @@ export const Navbar: React.FC<NavbarProps> = ({
                 )}
               </button>
 
-              <div className="hidden sm:flex items-center rounded-full border border-cyan-400/30 bg-cyan-950/40 px-3 py-1 text-[10px] font-mono tracking-widest text-cyan-200">PUBLIC ACCESS</div>
+              <div className="relative hidden sm:block">
+                <button
+                  type="button"
+                  onClick={() => setProfileMenuOpen((open) => !open)}
+                  aria-expanded={profileMenuOpen}
+                  aria-label="Operator session and workspace"
+                  className="inline-flex items-center gap-2 rounded-full border border-cyan-400/35 bg-[#061126]/75 pl-1.5 pr-2.5 py-1 text-[10px] font-mono tracking-wider text-cyan-100 hover:border-cyan-300/65 transition-colors"
+                >
+                  <span className="w-6 h-6 rounded-full bg-gradient-to-br from-cyan-400/35 to-violet-500/40 border border-cyan-300/60 flex items-center justify-center text-[10px] font-bold text-white">
+                    {isReadOnly ? 'RO' : 'OP'}
+                  </span>
+                  <span>
+                    {operatorSubject ? `${operatorSubject} (${workspaceId})` : isReadOnly ? 'READONLY DEMO' : `WS: ${workspaceId}`}
+                  </span>
+                  <ChevronDown className="w-3 h-3 text-cyan-300" />
+                </button>
+                {profileMenuOpen && (
+                  <div className="absolute right-0 mt-2 w-72 rounded-xl border border-cyan-400/45 bg-[#040c1f]/95 p-3 shadow-2xl shadow-black/80 text-xs font-mono space-y-2.5 z-50 backdrop-blur-md">
+                    <div className="flex items-center justify-between text-[10px] uppercase tracking-widest text-cyan-300 font-semibold">
+                      <span>Session Posture</span>
+                      {operatorRole && <span className="text-emerald-300">{operatorRole}</span>}
+                    </div>
+                    <p className="text-[11px] text-slate-300 leading-relaxed">
+                      {isReadOnly
+                        ? 'Public read-only telemetry mode active. Sign in with an API key to enable mutations.'
+                        : 'Operator session active. CampaignBrief stays DRY_RUN_EXPORT & Instagram MOCK-gated.'}
+                    </p>
+                    <div className="space-y-1 pt-1 border-t border-slate-800">
+                      <label className="flex items-center gap-1.5 text-[10px] text-slate-400 uppercase">
+                        <Building2 className="w-3 h-3 text-cyan-400" />
+                        <span>Active Workspace (x-workspace-id)</span>
+                      </label>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          value={workspaceDraft}
+                          onChange={(e) => setWorkspaceDraft(e.target.value)}
+                          placeholder="default"
+                          aria-label="Workspace ID"
+                          className="flex-1 min-w-0 bg-slate-950 border border-slate-700 rounded-md px-2 py-1 text-[11px] text-slate-100 focus:outline-none focus:border-cyan-400"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const nextWs = workspaceDraft.trim() || 'default';
+                            setWorkspaceDraft(nextWs);
+                            onChangeWorkspaceId?.(nextWs);
+                          }}
+                          className="px-2 py-1 rounded-md border border-cyan-500/45 bg-cyan-950/60 text-[10px] text-cyan-200 hover:text-white hover:border-cyan-400"
+                        >
+                          Apply
+                        </button>
+                      </div>
+                    </div>
+                    <div className="flex flex-col gap-1.5 pt-1 border-t border-slate-800">
+                      {onOpenAuthModal && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setProfileMenuOpen(false);
+                            onOpenAuthModal();
+                          }}
+                          className="w-full flex items-center gap-2 text-left px-2.5 py-1.5 rounded-lg border border-cyan-500/35 bg-cyan-950/45 text-cyan-200 hover:text-white hover:border-cyan-400 transition-colors"
+                        >
+                          <KeyRound className="w-3.5 h-3.5" />
+                          <span>{operatorSubject ? 'Switch / Re-Auth API Key' : 'Operator API Key Sign In'}</span>
+                        </button>
+                      )}
+                      {onSignOut && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setProfileMenuOpen(false);
+                            onSignOut();
+                          }}
+                          className="w-full flex items-center gap-2 text-left px-2.5 py-1.5 rounded-lg border border-rose-500/30 bg-rose-950/35 text-rose-200 hover:text-white hover:border-rose-400 transition-colors"
+                        >
+                          <LogOut className="w-3.5 h-3.5" />
+                          <span>Sign Out Session</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setProfileMenuOpen(false);
+                          onSelectTab('system');
+                        }}
+                        className="w-full text-left px-2.5 py-1.5 rounded-lg border border-slate-700 bg-slate-900/60 text-slate-300 hover:text-white hover:border-cyan-400/50 transition-colors"
+                      >
+                        Inspect System Health →
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
 
               <Button
                 variant="primary"
@@ -349,6 +475,10 @@ export const Navbar: React.FC<NavbarProps> = ({
                 pendingApprovalsCount={pendingApprovalsCount}
                 isReadOnly={isReadOnly}
                 onSelectItem={handleSelectSidebar}
+                onAskCopilot={() => {
+                  closeDrawer();
+                  onOpenCopilot?.();
+                }}
               />
             </div>
 

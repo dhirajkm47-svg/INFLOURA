@@ -22,12 +22,12 @@ export interface EarthTexturePalette {
 }
 
 export const DEFAULT_EARTH_TEXTURE_PALETTE: EarthTexturePalette = {
-  oceanTop: '#030c1f',
-  oceanEquator: '#0d3f75',
-  oceanBottom: '#030c1f',
-  graticuleStroke: 'rgba(56, 189, 248, 0.14)',
-  landFill: '#15586e',
-  coastlineStroke: 'rgba(103, 232, 249, 0.92)',
+  oceanTop: '#020816',
+  oceanEquator: '#0b386c',
+  oceanBottom: '#020816',
+  graticuleStroke: 'rgba(56, 189, 248, 0.16)',
+  landFill: '#124660',
+  coastlineStroke: 'rgba(125, 211, 252, 0.96)',
 };
 
 const CITY_LIGHT_HUBS: readonly (readonly [lon: number, lat: number, strength: number])[] = [
@@ -212,17 +212,18 @@ export function renderEarthTextureCanvas(
   ctx.lineJoin = 'round';
   ctx.stroke();
 
-  // Warm gold & cyan illuminated orbital hubs across major continents (pure Canvas2D)
+  // Warm gold & orange illuminated metropolitan hubs across major continents (pure Canvas2D)
   for (const [lon, lat, strength] of CITY_LIGHT_HUBS) {
     const [cx, cy] = mapGeoPointToCanvasPixel([lon, lat], safeW, safeH, true);
-    const radius = Math.max(2.2, (safeW / 320) * strength);
-    const glow = ctx.createRadialGradient(cx, cy, 0, cx, cy, radius * 2.4);
-    glow.addColorStop(0, 'rgba(254, 240, 138, 0.96)');
-    glow.addColorStop(0.42, 'rgba(251, 191, 36, 0.55)');
+    const radius = Math.max(2.6, (safeW / 270) * strength);
+    const glow = ctx.createRadialGradient(cx, cy, 0, cx, cy, radius * 2.8);
+    glow.addColorStop(0, 'rgba(255, 251, 235, 1)');
+    glow.addColorStop(0.28, 'rgba(253, 224, 71, 0.85)');
+    glow.addColorStop(0.58, 'rgba(249, 115, 22, 0.45)');
     glow.addColorStop(1, 'rgba(34, 211, 238, 0)');
     ctx.fillStyle = glow;
     ctx.beginPath();
-    ctx.arc(cx, cy, radius * 2.4, 0, Math.PI * 2);
+    ctx.arc(cx, cy, radius * 2.8, 0, Math.PI * 2);
     ctx.fill();
   }
 

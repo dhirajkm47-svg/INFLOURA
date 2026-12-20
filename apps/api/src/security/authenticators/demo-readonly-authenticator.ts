@@ -20,8 +20,6 @@ export const DEMO_READONLY_SCOPES: ApiScope[] = [
   'instaflow:read',
   'health:read',
   'scheduler:read',
-  'worker:read',
-  'social:read',
 ];
 
 export function hasExplicitAuthCredentialHeaders(request: FastifyRequest): boolean {

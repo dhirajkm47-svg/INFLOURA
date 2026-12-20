@@ -58,6 +58,7 @@ export interface CommandSidebarProps {
   readonly pendingApprovalsCount?: number | undefined;
   readonly isReadOnly?: boolean | undefined;
   readonly onSelectItem: (item: SidebarNavItem) => void;
+  readonly onAskCopilot?: (() => void) | undefined;
   readonly className?: string | undefined;
 }
 
@@ -66,6 +67,7 @@ export const CommandSidebar: React.FC<CommandSidebarProps> = ({
   pendingApprovalsCount = 0,
   isReadOnly = false,
   onSelectItem,
+  onAskCopilot,
   className = '',
 }) => {
   return (
@@ -114,7 +116,7 @@ export const CommandSidebar: React.FC<CommandSidebarProps> = ({
       <div
         role="region"
         aria-label="INFLOURA Co-Pilot Assistant Standby"
-        className="relative overflow-hidden rounded-2xl border border-cyan-400/45 bg-gradient-to-b from-slate-900/90 via-[#081329]/95 to-violet-950/55 p-3 shadow-[0_0_26px_-8px_rgba(34,211,238,0.42)] space-y-2.5"
+        className="relative overflow-hidden rounded-2xl border border-cyan-400/55 bg-gradient-to-b from-slate-900/90 via-[#081329]/95 to-violet-950/65 p-3 shadow-[0_0_28px_-6px_rgba(34,211,238,0.48)] space-y-2.5"
       >
         <span
           aria-hidden="true"
@@ -176,7 +178,7 @@ export const CommandSidebar: React.FC<CommandSidebarProps> = ({
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 font-mono text-xs font-bold text-slate-100 tracking-wider">
               <Sparkles className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
-              <span>JARVIS</span>
+              <span>INFLOURA CO-PILOT</span>
             </div>
             <span className="px-1.5 py-0.5 rounded border border-cyan-500/40 bg-cyan-950/70 text-[9px] font-mono uppercase tracking-widest text-cyan-300">
               STANDBY
@@ -195,10 +197,16 @@ export const CommandSidebar: React.FC<CommandSidebarProps> = ({
 
         <button
           type="button"
-          onClick={() => onSelectItem(SIDEBAR_NAV_ITEMS[1]!)}
-          className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-gradient-to-r from-cyan-500/25 via-blue-600/35 to-violet-600/30 border border-cyan-300/60 text-xs font-mono font-semibold text-cyan-50 shadow-[0_0_16px_-4px_rgba(34,211,238,0.55)] hover:border-cyan-200 hover:from-cyan-500/35 hover:to-violet-500/40 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/80"
+          onClick={() => {
+            if (onAskCopilot) {
+              onAskCopilot();
+            } else {
+              onSelectItem(SIDEBAR_NAV_ITEMS[1]!);
+            }
+          }}
+          className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-full bg-gradient-to-r from-cyan-500/35 via-blue-600/45 to-violet-600/35 border border-cyan-300/75 text-xs font-mono font-semibold text-white shadow-[0_0_18px_-4px_rgba(34,211,238,0.65)] hover:border-cyan-200 hover:from-cyan-400/45 hover:to-violet-500/45 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/80"
         >
-          <span>Inspect Intelligence</span>
+          <span>Ask Co-Pilot</span>
           <ArrowRight className="w-3.5 h-3.5" />
         </button>
       </div>

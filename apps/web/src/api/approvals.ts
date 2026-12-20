@@ -22,6 +22,12 @@ export interface RejectPayload {
   feedbackCategory?: ReviewFeedbackCategory | undefined;
 }
 
+export interface RequestRevisionPayload {
+  expectedPayloadHash: string;
+  feedback: string;
+  feedbackCategory?: ReviewFeedbackCategory | undefined;
+}
+
 export const approvalsApi = {
   async listApprovals(params: ListApprovalsParams = {}): Promise<ApprovalRequest[]> {
     const query = new URLSearchParams();
@@ -50,6 +56,13 @@ export const approvalsApi = {
 
   async reject(id: string, payload: RejectPayload): Promise<ApprovalRequest> {
     return request<ApprovalRequest>(`/approvals/${id}/reject`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async requestRevision(id: string, payload: RequestRevisionPayload): Promise<ApprovalRequest> {
+    return request<ApprovalRequest>(`/approvals/${id}/request-revision`, {
       method: 'POST',
       body: JSON.stringify(payload),
     });

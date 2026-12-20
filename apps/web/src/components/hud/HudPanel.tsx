@@ -81,19 +81,19 @@ export const HudPanel: React.FC<HudPanelProps> = ({
       />
 
       {hasHeader && (
-        <div className="px-4 py-3 bg-slate-950/60 border-b border-cyan-500/20 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-          <div className="space-y-1 min-w-0">
+        <div className="px-4 py-2.5 bg-slate-950/25 border-b border-cyan-400/20 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="space-y-0.5 min-w-0">
             {classification && (
               <div className="flex items-center gap-2">
                 <span
-                  className={`inline-flex items-center px-2 py-0.5 rounded border text-[10px] font-mono uppercase tracking-widest font-semibold ${TONE_CHIP[tone]}`}
+                  className={`inline-flex items-center px-1.5 py-0.5 rounded border text-[9px] font-mono uppercase tracking-[0.18em] font-semibold opacity-85 ${TONE_CHIP[tone]}`}
                 >
                   {classification}
                 </span>
               </div>
             )}
             {title && (
-              <h3 className="text-sm font-semibold text-slate-100 flex items-center gap-2 font-mono">
+              <h3 className="text-sm font-semibold text-white flex items-center gap-2 font-mono tracking-wide">
                 {title}
               </h3>
             )}

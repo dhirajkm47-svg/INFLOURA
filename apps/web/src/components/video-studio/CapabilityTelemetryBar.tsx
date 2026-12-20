@@ -113,7 +113,7 @@ export const CapabilityTelemetryBar: React.FC<CapabilityTelemetryBarProps> = ({
   };
 
   return (
-    <div className="jarvis-hud-panel rounded-xl p-4 space-y-3 font-mono text-xs">
+    <div className="infloura-hud-panel rounded-xl p-4 space-y-3 font-mono text-xs">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-3">
           <div className="flex items-center gap-2 text-cyan-300 font-semibold tracking-wider uppercase">

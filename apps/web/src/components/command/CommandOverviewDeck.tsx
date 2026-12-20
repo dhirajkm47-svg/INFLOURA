@@ -68,6 +68,7 @@ export interface CommandOverviewDeckProps {
   readonly isLoading?: boolean | undefined;
   readonly isReadOnly?: boolean | undefined;
   readonly compact?: boolean | undefined;
+  readonly centerStageLabel?: string | undefined;
   readonly className?: string | undefined;
   readonly onOpenNewRunModal?: (() => void) | undefined;
   readonly onSelectTab?: ((tab: NavTab) => void) | undefined;
@@ -267,6 +268,7 @@ export const CommandOverviewDeck: React.FC<CommandOverviewDeckProps> = ({
   isLoading = false,
   isReadOnly = false,
   compact = false,
+  centerStageLabel,
   className = '',
   onOpenNewRunModal,
   onSelectTab,
@@ -705,11 +707,11 @@ export const CommandOverviewDeck: React.FC<CommandOverviewDeckProps> = ({
                           <path
                             d={secondaryPolylinePath}
                             fill="none"
-                            stroke="#a855f7"
-                            strokeWidth="1.8"
+                            stroke="#10b981"
+                            strokeWidth="2"
                             strokeLinecap="round"
                             strokeLinejoin="round"
-                            strokeOpacity="0.85"
+                            strokeOpacity="0.92"
                           />
                         )}
                         <path
@@ -808,7 +810,7 @@ export const CommandOverviewDeck: React.FC<CommandOverviewDeckProps> = ({
         {/* Centerpiece: Large Frameless Holographic Earth */}
         <HudReveal delayMs={40} className="lg:col-span-4 flex items-center justify-center">
           <div className="w-full my-auto flex flex-col justify-center">
-            <OrbitalCommandStage compact={compact} className="border-0 bg-transparent shadow-none" />
+            <OrbitalCommandStage compact={compact} brandSubtitle={centerStageLabel} className="border-0 bg-transparent shadow-none" />
           </div>
         </HudReveal>
 
@@ -991,16 +993,42 @@ export const CommandOverviewDeck: React.FC<CommandOverviewDeckProps> = ({
                       key={plat}
                       type="button"
                       onClick={() => onSelectTab?.('video-studio')}
-                      className={`group rounded-xl border bg-gradient-to-b ${cardAccent} px-1.5 py-2 flex flex-col items-center justify-between min-h-[108px] hover:scale-[1.02] transition-transform overflow-hidden`}
+                      className={`group relative rounded-xl border bg-gradient-to-b ${cardAccent} px-1.5 py-2 flex flex-col items-center justify-between min-h-[116px] hover:scale-[1.03] transition-transform overflow-hidden shadow-[0_6px_18px_-6px_rgba(0,0,0,0.75)]`}
                     >
-                      <span className="text-[10px] font-sans font-semibold text-slate-200 whitespace-nowrap">
-                        {titleLabel}
-                      </span>
-                      <div className="text-center font-mono">
-                        <div className="text-base font-bold text-white tabular-nums">{countForPlat}</div>
-                        <div className="text-[9px] text-slate-300">
-                          {countForPlat === 0 ? 'Standby' : 'Queued'}
-                        </div>
+                      {/* Decorative Holographic Cover Artwork (LinkedIn skyline / IG reel / YT AI poster) */}
+                      <svg
+                        viewBox="0 0 80 42"
+                        aria-hidden="true"
+                        className="w-full h-9 rounded-md border border-white/10 bg-slate-950/65"
+                      >
+                        {plat === 'LINKEDIN' ? (
+                          <>
+                            <rect x="0" y="0" width="80" height="42" fill="#06142e" />
+                            <rect x="8" y="18" width="10" height="24" fill="#38bdf8" opacity="0.65" />
+                            <rect x="22" y="10" width="12" height="32" fill="#22d3ee" opacity="0.8" />
+                            <rect x="38" y="14" width="11" height="28" fill="#60a5fa" opacity="0.7" />
+                            <rect x="54" y="6" width="13" height="36" fill="#0284c7" opacity="0.85" />
+                          </>
+                        ) : plat === 'INSTAGRAM' ? (
+                          <>
+                            <rect x="0" y="0" width="80" height="42" fill="#180a28" />
+                            <circle cx="40" cy="21" r="14" fill="rgba(251,146,60,0.28)" stroke="#f472b6" strokeWidth="1.4" />
+                            <polygon points="36,14 48,21 36,28" fill="#fef08a" />
+                          </>
+                        ) : (
+                          <>
+                            <rect x="0" y="0" width="80" height="42" fill="#140c36" />
+                            <text x="40" y="27" textAnchor="middle" fill="#c4b5fd" fontSize="18" fontWeight="800" fontFamily="monospace">
+                              AI
+                            </text>
+                          </>
+                        )}
+                      </svg>
+                      <div className="flex items-center justify-between w-full px-1 pt-1 font-mono">
+                        <span className="text-[9px] font-sans font-semibold text-slate-200 truncate">
+                          {titleLabel}
+                        </span>
+                        <span className="text-xs font-bold text-white tabular-nums">{countForPlat}</span>
                       </div>
                       <span className={`px-2 py-0.5 rounded-md text-[10px] font-mono font-bold shadow-sm ${pillBg}`}>
                         {shortCode}
@@ -1150,7 +1178,7 @@ export const CommandOverviewDeck: React.FC<CommandOverviewDeckProps> = ({
                 </Badge>
               )
             }
-            tone={summary.cyclesStatus === 'unavailable' ? 'rose' : 'cyan'}
+            tone={summary.cyclesStatus === 'unavailable' ? 'rose' : 'amber'}
             className="w-full flex flex-col justify-between"
             bodyClassName="space-y-2.5 flex-1 flex flex-col justify-between"
           >
